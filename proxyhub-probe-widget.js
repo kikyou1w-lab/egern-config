@@ -105,15 +105,16 @@ export default async function(ctx) {
 
   const base = { type: 'widget', url: PANEL_URL, backgroundColor: BG,
     refreshAfter: refreshAfter };
-  const head = header('CF 探针', ok ? '● 正常' : '● 错误 ' + err,
+  const head = header('ProxyHub 探针', ok ? '● 正常' : '● 错误 ' + err,
     ok ? GREEN : '#FF3B30');
   const cards = {
     type: 'stack', direction: 'row', gap: 10,
     children: [
       leftCard([
-        line('Worker请求', fmt(req)),
-        line('错误数', String(err)),
+        line('Worker请求', fmt(req) + ' · 错误 ' + err),
         line('域名请求', fmt(zoneReq)),
+        line('今日播放', '守候' + (plays.shouhou || 0) + '·折纸' +
+          (plays.zhezhi || 0) + '·步兵' + (plays.bubing || 0)),
         line('刷新时间', updTime || '-'),
       ]),
       rightCard(req / 100000),
