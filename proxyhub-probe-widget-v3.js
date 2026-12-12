@@ -1,0 +1,156 @@
+// ProxyHub 探针小组件 — Egern generic 脚本（截图风格：浅灰底+白卡+彩色格子）
+// 数据：每天自动更新任务写进公开仓库 kikyou1w-lab/egern-config 的 proxyhub-probe.json，
+// 小组件从 raw.githubusercontent 拉（只有请求数/播放数等数字，没有账号密码）。
+// 左卡：Worker请求/错误数/域名请求/刷新时间；右卡格子按请求量占免费额度10万/天比例亮格；
+// 状态胶囊：错误0「● 正常」绿，有错误红。
+
+export default async function(ctx) {
+  const API = 'https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe.json';
+  const refreshAfter = new Date(Date.now() + 1 * 60 * 60 * 1000).toISOString();
+  const PANEL_URL = 'https://xing8.kdns.fr';
+
+  // 截图风格：浅灰底 + 白色大圆角卡片 + 5x7 彩色格子
+  const BG = '#F2F2F7';
+  const CARD = '#FFFFFF';
+  const INK = '#1C1C1E';
+  const GREEN = '#34C759';
+  const GRAY_CELL = '#D9D9DE';
+  const cellColor = (i, total) => {
+    const stops = [[0,'#7ED491'],[0.3,'#34C759'],[0.55,'#FFCC02'],[0.75,'#FF9500'],[1,'#FF3B30']];
+    const t = total <= 1 ? 0 : i / (total - 1);
+    for (let s = 0; s < stops.length - 1; s++) {
+      const [t0,c0] = stops[s], [t1,c1] = stops[s+1];
+      if (t <= t1) {
+        const f = (t - t0) / (t1 - t0);
+        const mix = (a,b) => Math.round(a + (b-a)*f);
+        const p = (c) => [1,3,5].map(k => parseInt(c.slice(k,k+2),16));
+        const [r,g,b] = p(c0).map((v,j) => mix(v, p(c1)[j]));
+        return '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('').toUpperCase();
+      }
+    }
+    return '#FF3B30';
+  };
+  // 5 行 x 7 列格子，ratio 比例亮格（绿->黄->橙->红），其余灰色
+  const grid = (ratio) => {
+    const total = 35;
+    const lit = Math.max(0, Math.min(total, Math.round(ratio * total)));
+    const rows = [];
+    for (let r = 0; r < 5; r++) {
+      const cells = [];
+      for (let c = 0; c < 7; c++) {
+        const i = r * 7 + c;
+        cells.push({
+          type: 'stack', direction: 'row', width: 14, height: 14,
+          borderRadius: 4,
+          backgroundColor: i < lit ? cellColor(i, total) : GRAY_CELL,
+          children: [{ type: 'spacer' }],
+        });
+      }
+      rows.push({ type: 'stack', direction: 'row', gap: 4, alignItems: 'center', children: cells });
+    }
+    return { type: 'stack', direction: 'column', gap: 4, alignItems: 'center', children: rows };
+  };
+  const header = (name, pillText, pillColor) => ({
+    type: 'stack', direction: 'row', alignItems: 'center', gap: 8,
+    children: [
+      { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5,
+        backgroundColor: GREEN, children: [{ type: 'spacer' }] },
+      { type: 'text', text: name, font: { size: 16, weight: 'bold' },
+        textColor: INK, maxLines: 1 },
+      { type: 'spacer' },
+      { type: 'stack', direction: 'row', alignItems: 'center',
+        padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: CARD,
+        children: [{ type: 'text', text: pillText,
+          font: { size: 13, weight: 'bold' }, textColor: pillColor, maxLines: 1 }] },
+    ],
+  });
+  const line = (label, value) => ({
+    type: 'text', text: label + '：' + value,
+    font: { size: 14, weight: 'semibold' }, textColor: INK,
+    textAlign: 'left', maxLines: 1, minScale: 0.8,
+  });
+  const leftCard = (lines) => ({
+    type: 'stack', direction: 'column', flex: 1.2, gap: 6, alignItems: 'start',
+    padding: [12, 14, 12, 14], borderRadius: 20, backgroundColor: CARD,
+    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 },
+    children: lines,
+  });
+  const rightCard = (ratio) => ({
+    type: 'stack', direction: 'column', flex: 1, alignItems: 'center',
+    padding: [12, 10, 12, 10], borderRadius: 20, backgroundColor: CARD,
+    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 },
+    children: [{ type: 'spacer' }, grid(ratio), { type: 'spacer' }],
+  });
+
+  const fmt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const fail = (msg) => ({
+    type: 'widget', backgroundColor: BG, padding: 16,
+    children: [{ type: 'text', text: msg || '探针加载失败',
+      font: { size: 'headline', weight: 'semibold' }, textColor: '#FF3B30' }],
+  });
+
+  let d;
+  try {
+    const resp = await ctx.http.get(API);
+    d = await resp.json();
+  } catch (e) { return fail('探针加载失败'); }
+  if (!d || typeof d.worker_requests_24h !== 'number') return fail('探针加载失败');
+
+  const req = d.worker_requests_24h;
+  const err = d.worker_errors_24h || 0;
+  const zoneReq = d.zone_requests_24h || 0;
+  const plays = d.plays_today || {};
+  const updated = d.updated_at || '';
+  const updTime = updated.length >= 16 ? updated.slice(11, 16) : updated;
+  const ok = err === 0;
+
+  const base = { type: 'widget', url: PANEL_URL, backgroundColor: BG,
+    refreshAfter: refreshAfter };
+  const head = header('ProxyHub 探针', ok ? '● 正常' : '● 错误 ' + err,
+    ok ? GREEN : '#FF3B30');
+  const cards = {
+    type: 'stack', direction: 'row', gap: 8, alignItems: 'center',
+    children: [
+      leftCard([
+        line('24h请求', fmt(req) + ' · 错误 ' + err),
+        line('域名请求', fmt(zoneReq)),
+        line('今日播放', '守候' + (plays.shouhou || 0) + '·折纸' +
+          (plays.zhezhi || 0) + '·步兵' + (plays.bubing || 0)),
+        line('刷新时间', updTime || '-'),
+      ]),
+      rightCard(req / 100000),
+    ],
+  };
+
+  if (ctx.widgetFamily === 'accessoryCircular') {
+    return { type: 'widget', url: PANEL_URL, children: [{
+      type: 'text', text: fmt(req), font: { size: 'title3', weight: 'bold' } }] };
+  }
+  if (ctx.widgetFamily === 'accessoryRectangular' || ctx.widgetFamily === 'accessoryInline') {
+    return { type: 'widget', url: PANEL_URL, children: [{
+      type: 'text',
+      text: 'CF探针 请求 ' + fmt(req) + ' · ' + (ok ? '正常' : '错误 ' + err),
+      font: { size: 'headline', weight: 'semibold' } }] };
+  }
+  if (ctx.widgetFamily === 'systemSmall') {
+    return { ...base, padding: 12, gap: 8, children: [
+      head,
+      leftCard([
+        line('24h请求', fmt(req)),
+        line('错误数', String(err)),
+        line('域名请求', fmt(zoneReq)),
+      ]),
+    ] };
+  }
+  if (ctx.widgetFamily === 'systemLarge' || ctx.widgetFamily === 'systemExtraLarge') {
+    return { ...base, padding: 14, gap: 10, children: [
+      head, cards,
+      leftCard([
+        line('今日播放', '守候 ' + (plays.shouhou || 0) + ' · 折纸 ' +
+          (plays.zhezhi || 0) + ' · 步兵 ' + (plays.bubing || 0)),
+        line('免费额度', '10万/天，已用 ' + (req / 1000).toFixed(1) + '%'),
+      ]),
+    ] };
+  }
+  return { ...base, padding: 10, gap: 8, children: [head, cards] };
+}

@@ -4,11 +4,11 @@ author: "kikyou1w-lab"
 scriptings:
   - generic:
       name: "ProxyHub探针"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v2.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v3.js"
       timeout: 20
   - generic:
       name: "FurryBox余额"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/furrybox-balance-widget.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/furrybox-balance-widget-v2.js"
       timeout: 20
 widgets:
   - name: "ProxyHub探针"
