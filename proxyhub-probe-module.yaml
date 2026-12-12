@@ -1,0 +1,10 @@
+name: "ProxyHub 探针小组件"
+description: "在主屏幕和锁屏显示 ProxyHub 面板请求量、错误数和三节点今日播放，每天自动更新"
+author: "kikyou1w-lab"
+scriptings:
+  - generic:
+      name: "proxyhub-probe-widget"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget.js"
+      timeout: 20
+widgets:
+  - name: "proxyhub-probe-widget"
