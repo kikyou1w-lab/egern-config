@@ -4,7 +4,7 @@ author: "kikyou1w-lab"
 scriptings:
   - generic:
       name: "proxyhub-probe-widget"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v2.js"
       timeout: 20
   - generic:
       name: "furrybox-balance-widget"
