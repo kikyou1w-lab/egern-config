@@ -1,6 +1,7 @@
 name: "探针+余额小组件"
 description: "一个模块带两个小组件：CF 探针（面板请求量/错误/播放）和 FurryBox 余额，浅灰底白卡彩色格子风格，每天自动更新"
 author: "kikyou1w-lab"
+icon: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/combined-widgets-icon.png"
 scriptings:
   - generic:
       name: "ProxyHub探针"
