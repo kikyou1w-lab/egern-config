@@ -1,18 +1,19 @@
-// 油管字幕翻简体中文 — Egern 脚本 v6（请求+响应双脚本共用本文件）
-// v5 真机反馈：翻译不跟字幕严丝合缝。根源是 v5 把相邻碎句合并成整句后，
-// 整句译文塞进第一条 cue、第二条留空，译文提前出现、后面又空一段；
-// 相邻同句去重留空、时长封顶改掉原结束时间，也都会让时机对不上。
-// v6 改法（时间轴优先）：
-//  1) 逐条 cue 翻译、逐条回填，绝不跨 cue 合并回填；相邻行只在同一批
-//     编号里作翻译上下文，译文内容不许挪到别的 cue；
-//  2) 每条 cue 的 tStartMs / dDurationMs 原样保留，不封顶、不改起止；
-//  3) 只去掉 aAppend 滚动换行事件避免叠成两层，主 cue 一条不少、顺序不变；
-//  4) 不再相邻同句去重留空，原字幕在哪个时间出现，译文就在哪个时间出现；
-//     只清 >> 标记、[음악] 类标注、译文里夹的韩文残片；已是中文透传。
-// 提速保留：相同句子只翻一次（缓存）、批次约3500字、16 路并行。
-// 准确：整批带上下文逐行翻；填 GEMINI_API_KEY 走 Gemini 更自然准确，
-//  免费端点是机翻、质量有上限。钥匙只从模块环境变量读，绝不写死。
-// 兜底不变：缺行保留原文、任何异常原样交回原字幕，绝不报错丢字幕。
+// 油管字幕翻简体中文 — Egern 脚本 v7（请求+响应双脚本共用本文件）
+// v6 真机反馈：仍两行相同中文叠着、中间夹韩文残片（DualSubs 已关，是本脚本问题）。
+// 根源：①自动字幕 cue 时长互相重叠，播放器把相邻两条同时叠着显示；
+//  ②cue 内多 seg/换行含上一行滚动重复，整段翻译后同一句出现两遍；
+//  ③译文夹带韩文残片没清净，个别翻失败的 cue 还回填了韩文原文。
+// v7 改法（每 cue 只出一行中文，开始时间原样不动）：
+//  1) cue 内换行逐行去重、重复句/整组重复去重；
+//  2) 时长封顶到下一条开始（只提前结束、不挪开始），相邻 cue 不再重叠叠层；
+//  3) 译文强制单行、去韩文残片、去重复句；翻失败残留韩文的重试一次，
+//     仍是韩文就留空，绝不把韩文原文塞回去；
+//  4) json3/srv3/vtt 三格式都按 cue 分组处理，vtt 多行 cue 只输出一行。
+// Gemini 准确度修复：旧模型 gemini-2.5-flash 已下线、免费层限流严，
+//  v6 用 16 路并行打 Gemini 大概率被限流后静默落回免费机翻，所以不准。
+//  v7 换现行免费模型链自动兜底、Gemini 改大批次低并行、失败弹通知明说
+//  落回机翻（不再静默）、提示词加强上下文与口语。钥匙只从环境变量读。
+// 兜底不变：整体异常原样交回原字幕，绝不报错丢字幕。
 
 export default async function (ctx) {
   const url = (ctx.request && ctx.request.url) || '';
@@ -65,16 +66,31 @@ export default async function (ctx) {
     if (fmt === 'json3' || body.trimStart().startsWith('{')) {
       const data = JSON.parse(body);
       const events = data.events || [];
+      const mainIdx = [];
       events.forEach((e, i) => {
-        if (!e.segs || e.aAppend) return; // aAppend 是滚动换行事件，去掉=只显示一层
-        const t = cleanCue(e.segs.map(s => s.utf8 || '').join(''));
+        if (e.aAppend) return; // 滚动换行事件，去掉=只显示一层
+        if (e.segs) mainIdx.push(i);
+        const t = e.segs ? cleanCue(e.segs.map(s => s.utf8 || '').join('')) : '';
         if (t) items.push({ pos: i, text: t });
+      });
+      const nextStart = new Map();
+      mainIdx.forEach((idx, k) => {
+        const nxt = mainIdx[k + 1];
+        if (nxt !== undefined && events[nxt].tStartMs !== undefined) nextStart.set(idx, events[nxt].tStartMs);
       });
       rebuild = (assign) => {
         const kept = [];
         events.forEach((e, i) => {
-          if (e.aAppend) return; // 只去滚动换行事件；主 cue 起止时间原样不动
-          if (e.segs) e.segs = [{ utf8: assign.get(i) || '' }];
+          if (e.aAppend) return;
+          if (e.segs) {
+            e.segs = [{ utf8: assign.get(i) || '' }]; // 每 cue 只一个 seg、一行
+            // 时长封顶到下一条开始：开始时间不动，只防相邻 cue 重叠叠层
+            const ns = nextStart.get(i);
+            if (ns !== undefined && e.tStartMs !== undefined && e.dDurationMs) {
+              const cap = ns - e.tStartMs;
+              if (cap > 0 && e.dDurationMs > cap) e.dDurationMs = cap;
+            }
+          }
           kept.push(e);
         });
         data.events = kept;
@@ -82,25 +98,46 @@ export default async function (ctx) {
       };
     } else if (body.includes('WEBVTT')) {
       const lines = body.split('\n');
-      let inCue = false;
-      lines.forEach((ln, i) => {
-        if (ln.includes('-->')) { inCue = true; return; }
-        if (inCue && ln.trim() === '') { inCue = false; return; }
-        if (inCue && ln.trim()) {
-          const t = cleanCue(ln.replace(/<[^>]+>/g, ''));
-          if (t) items.push({ pos: i, text: t });
-        }
+      const cues = []; // {timingIdx, lineIdxs, startMs, endMs}
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].includes('-->')) continue;
+        const m = lines[i].match(/(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})/);
+        const lineIdxs = [];
+        for (let j = i + 1; j < lines.length && lines[j].trim() !== ''; j++) lineIdxs.push(j);
+        cues.push({
+          timingIdx: i, lineIdxs,
+          startMs: m ? vttMs(m[1]) : null, endMs: m ? vttMs(m[2]) : null,
+        });
+        i += lineIdxs.length;
+      }
+      cues.forEach((c) => {
+        if (!c.lineIdxs.length) return;
+        const raw = c.lineIdxs.map(li => lines[li].replace(/<[^>]+>/g, '')).join('\n');
+        const t = cleanCue(raw);
+        if (t) items.push({ pos: c.lineIdxs[0], text: t });
       });
       rebuild = (assign) => {
-        assign.forEach((txt, li) => { lines[li] = txt; });
-        return lines.join('\n');
+        const out = lines.slice();
+        cues.forEach((c, k) => {
+          if (!c.lineIdxs.length) return;
+          out[c.lineIdxs[0]] = assign.get(c.lineIdxs[0]) || '';
+          for (let x = 1; x < c.lineIdxs.length; x++) out[c.lineIdxs[x]] = ''; // 多行 cue 只留一行
+          const nxt = cues[k + 1];
+          if (nxt && c.startMs !== null && c.endMs !== null && nxt.startMs !== null
+              && c.endMs > nxt.startMs && nxt.startMs > c.startMs) {
+            out[c.timingIdx] = out[c.timingIdx].replace(
+              /(-->\s*)\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3}/, '$1' + vttStamp(nxt.startMs));
+          }
+        });
+        return out.join('\n');
       };
     } else {
+      // srv3 / srv1：<p t=".." d=".."><s>..</s>..</p> 或 <text start dur>
       const re = /<(p|text)\b([^>]*)>([\s\S]*?)<\/\1>/g;
       const parts = [];
       let m, last = 0;
       while ((m = re.exec(body)) !== null) {
-        const inner = m[3].replace(/<[^>]+>/g, '');
+        const inner = m[3].replace(/<s\b[^>]*>/g, '').replace(/<\/s>/g, '\n').replace(/<[^>]+>/g, '');
         const t = cleanCue(decodeXml(inner));
         parts.push({ head: body.slice(last, m.index), tag: m[1], attrs: m[2], text: t });
         if (t) items.push({ pos: parts.length - 1, text: t });
@@ -108,33 +145,65 @@ export default async function (ctx) {
       }
       if (!parts.length) return passthrough();
       const tail = body.slice(last);
+      const attrNum = (attrs, name) => {
+        const mm = attrs.match(new RegExp('\\b' + name + '="([\\d.]+)"'));
+        return mm ? parseFloat(mm[1]) : null;
+      };
       rebuild = (assign) => {
         let out = '';
         parts.forEach((p, i) => {
-          out += p.head + '<' + p.tag + p.attrs + '>' + encodeXml(assign.get(i) || '') + '</' + p.tag + '>';
+          let attrs = p.attrs;
+          const t0 = attrNum(attrs, 't'), d0 = attrNum(attrs, 'd');
+          const nxt = parts[i + 1];
+          if (t0 !== null && d0 !== null && nxt) {
+            const nt = attrNum(nxt.attrs, 't');
+            if (nt !== null && nt > t0 && d0 > nt - t0) {
+              attrs = attrs.replace(/\bd="[\d.]+"/, 'd="' + Math.round(nt - t0) + '"');
+            }
+          }
+          out += p.head + '<' + p.tag + attrs + '>' + encodeXml(assign.get(i) || '') + '</' + p.tag + '>';
         });
         return out + tail;
       };
     }
 
     if (!items.length) return passthrough();
+    items = items.filter(it => it.text);
+    if (!items.length) return passthrough();
     const joined = items.map(x => x.text).join('');
     const han = (joined.match(/[\u4e00-\u9fff]/g) || []).length;
     const hangul = (joined.match(/[\uac00-\ud7a3]/g) || []).length;
-    if (han > joined.length * 0.2 && hangul < joined.length * 0.05) return passthrough(); // 已被翻成中文，不二次翻
+    if (han > joined.length * 0.2 && hangul < joined.length * 0.05) return passthrough(); // 已是中文，不二次翻
 
-    // 逐条 cue 翻译、逐条回填：相邻行同批编号只作上下文，绝不合并回填、
-    // 绝不把后一句内容提前塞进前一条、绝不留空 cue 造成时间错位。
+    ctx.__ytStats = { geminiOk: 0, geminiFail: 0, fallback: 0, lastStatus: 0 };
     const translated = await Promise.race([
       translateAll(ctx, items.map(it => it.text), target),
-      new Promise(r => setTimeout(() => r(null), 22000)),
+      new Promise(r => setTimeout(() => r(null), 30000)),
     ]);
     if (!translated) return passthrough();
+    notifyGeminiState(ctx);
+
+    // 个别 cue 译文仍残留韩文（翻失败）：单独重试一次
+    const badIdx = [];
+    translated.forEach((t, k) => {
+      if (/[\uac00-\ud7a3]/.test(t || '') && !/[\u4e00-\u9fff]/.test(t || '')) badIdx.push(k);
+    });
+    if (badIdx.length && badIdx.length < items.length) {
+      const retry = await Promise.race([
+        translateAll(ctx, badIdx.map(k => items[k].text), target, true),
+        new Promise(r => setTimeout(() => r(null), 10000)),
+      ]).catch(() => null);
+      if (retry) badIdx.forEach((k, x) => { if (retry[x]) translated[k] = retry[x]; });
+    }
 
     const assign = new Map();
     items.forEach((it, k) => {
-      const txt = cleanTranslated(translated[k] || '');
-      assign.set(it.pos, txt || it.text); // 翻空就保留原文，该时间点不空白
+      let txt = cleanTranslated(translated[k] || '');
+      if (!txt) {
+        // 译文为空/只剩韩文残片：留空，绝不回填韩文原文（截图里的韩文残片就是这么来的）
+        txt = /[\uac00-\ud7a3]/.test(it.text) ? '' : it.text;
+      }
+      assign.set(it.pos, txt);
     });
 
     try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
@@ -144,23 +213,74 @@ export default async function (ctx) {
   }
 }
 
-// 原文清理：去 >> 说话人标记、[음악] 类标注、多余空白
+// 原文清理：cue 内换行逐行去重、重复句去重、去 >> 和 [음악] 类标注，压成一行
 function cleanCue(s) {
-  return String(s)
-    .replace(/>>/g, ' ')
-    .replace(/\[[^\]]{0,20}\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const lines = String(s).split(/\r?\n/).map(ln =>
+    ln.replace(/>>/g, ' ').replace(/\[[^\]]{0,20}\]/g, ' ').replace(/\s+/g, ' ').trim()
+  ).filter(Boolean);
+  const uniqLines = [];
+  for (const ln of lines) {
+    if (uniqLines.includes(ln)) continue;
+    // 后一行包含前一行（滚动累积）：只留更长的那行
+    const prevIdx = uniqLines.findIndex(p => ln.startsWith(p) && ln.length > p.length);
+    if (prevIdx >= 0) { uniqLines[prevIdx] = ln; continue; }
+    if (uniqLines.some(p => p.startsWith(ln) && p.length > ln.length)) continue;
+    uniqLines.push(ln);
+  }
+  return dedupeSentences(uniqLines.join(' '));
 }
 
-// 译文清理：只去 >> 和夹带的韩文残片；不删重复句、不动内容归属，保时间对齐
-function cleanTranslated(s) {
-  let t = String(s).replace(/>>/g, ' ').replace(/\s+/g, ' ').trim();
-  if (/[\u4e00-\u9fff]/.test(t)) {
-    t = t.replace(/[\uac00-\ud7a3\u1100-\u11ff]+/g, ' ').replace(/\s+/g, ' ')
-         .replace(/\s+([，。！？、])/g, '$1').trim();
+// 重复句去重：连续相同句只留一遍；整段正好是同一句重复两遍也只留一遍
+function dedupeSentences(t) {
+  let s = String(t).replace(/\s+/g, ' ').trim();
+  if (!s) return s;
+  const half = s.length / 2;
+  if (Number.isInteger(half) && s.slice(0, half) === s.slice(half)) s = s.slice(0, half).trim();
+  const compact = s.replace(/\s+/g, '');
+  if (compact.length % 2 === 0 && compact.slice(0, compact.length / 2) === compact.slice(compact.length / 2)) {
+    s = compact.slice(0, compact.length / 2);
   }
+  let parts = s.split(/(?<=[。！？.!?])\s*/).filter(Boolean);
+  // 整组句子重复两遍（如「A。B？C A。B？C」）只留一遍
+  for (let p = 1; p * 2 <= parts.length; p++) {
+    const head = parts.slice(0, p).map(x => x.trim()).join('|');
+    const tail = parts.slice(p, p * 2).map(x => x.trim()).join('|');
+    if (head === tail) { parts = parts.slice(0, p).concat(parts.slice(p * 2)); p = 0; }
+  }
+  const out = [];
+  for (const p of parts) {
+    if (out.length && out[out.length - 1].trim() === p.trim()) continue;
+    out.push(p);
+  }
+  return out.join(' ').replace(/\s+([，。！？、])/g, '$1').trim();
+}
+
+// 译文清理：强制单行、去韩文残片、去重复句、去残留符号碎片
+function cleanTranslated(s) {
+  let t = String(s).split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  t = [...new Set(t)].join(' ');
+  t = t.replace(/>>/g, ' ');
+  // 韩文残片一律清掉（含夹在中文中间的），连带清掉它前后的孤立符号
+  t = t.replace(/[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]+/g, ' ');
+  t = t.replace(/(^|\s)[\-~·•]+(?=\s|$)/g, ' ');
+  t = dedupeSentences(t);
+  t = t.replace(/^[\s\-~，。！？、,.!?]+/, '').replace(/\s+/g, ' ').trim();
+  if (!/[\u4e00-\u9fffA-Za-z0-9]/.test(t)) return '';
   return t;
+}
+
+function vttMs(stamp) {
+  const p = stamp.replace(',', '.').split(':').map(Number);
+  if (p.length === 3) return ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000;
+  if (p.length === 2) return (p[0] * 60 + p[1]) * 1000;
+  return null;
+}
+function vttStamp(ms) {
+  const total = Math.max(0, Math.round(ms));
+  const h = Math.floor(total / 3600000), mi = Math.floor(total % 3600000 / 60000);
+  const sec = Math.floor(total % 60000 / 1000), mmm = total % 1000;
+  const pad = (n, l) => String(n).padStart(l, '0');
+  return pad(h, 2) + ':' + pad(mi, 2) + ':' + pad(sec, 2) + '.' + pad(mmm, 3);
 }
 
 function stripParams(url) {
@@ -177,25 +297,50 @@ function encodeXml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function translateAll(ctx, cues, target) {
-  // 相同句子只翻一次；全局缓存跨请求复用（上下文不保留也无害）
-  const cache = (globalThis.__ytZhCache ||= new Map());
+function geminiKey(ctx) {
+  const env = ctx.env || {};
+  const raw = env.GEMINI_API_KEY || env.GEMINI_KEY || env.GOOGLE_API_KEY || '';
+  return String(raw).trim().replace(/^["']|["']$/g, '');
+}
+
+// 填了钥匙但 Gemini 全失败、落回免费机翻时弹一次通知明说，不再静默
+function notifyGeminiState(ctx) {
+  try {
+    const st = ctx.__ytStats;
+    if (!geminiKey(ctx) || !st || st.geminiOk > 0 || st.fallback === 0) return;
+    const now = Date.now();
+    if (globalThis.__ytZhNotifyAt && now - globalThis.__ytZhNotifyAt < 10 * 60 * 1000) return;
+    globalThis.__ytZhNotifyAt = now;
+    if (ctx.notify) ctx.notify({
+      title: '油管字幕：Gemini 没生效',
+      body: '已落回免费机翻（状态 ' + (st.lastStatus || '无响应') + '），检查钥匙或免费额度',
+      sound: false, duration: 5,
+    });
+  } catch (e) {}
+}
+
+async function translateAll(ctx, cues, target, noCache) {
+  const cache = (globalThis.__ytZhCacheV7 ||= new Map());
   const uniq = [], seen = new Map();
   cues.forEach((c, i) => {
-    if (cache.has(c)) { seen.set(i, cache.get(c)); }
+    if (!noCache && cache.has(c)) { seen.set(i, cache.get(c)); }
     else if (!seen.has('u:' + c)) { seen.set('u:' + c, uniq.length); uniq.push(c); }
   });
   let uniqTr = uniq.slice();
   if (uniq.length) {
+    // Gemini 免费层限流严：大批次、低并行；免费机翻：小批次高并行求快
+    const useGemini = !!geminiKey(ctx);
+    const batchSize = useGemini ? 6000 : 3500;
+    const workers = useGemini ? 3 : 16;
     const batches = [];
     let cur = [], len = 0;
     for (const c of uniq) {
-      if (len + c.length > 3500 && cur.length) { batches.push(cur); cur = []; len = 0; }
+      if (len + c.length > batchSize && cur.length) { batches.push(cur); cur = []; len = 0; }
       cur.push(c); len += c.length + 8;
     }
     if (cur.length) batches.push(cur);
 
-    const deadline = Date.now() + 25000;
+    const deadline = Date.now() + 28000;
     const results = new Array(batches.length).fill(null);
     let next = 0, anyOk = false;
     async function worker() {
@@ -206,21 +351,22 @@ async function translateAll(ctx, cues, target) {
         if (tr) { results[i] = tr; anyOk = true; }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(16, batches.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(workers, batches.length) }, worker));
     if (!anyOk && !seen.size) return null;
     uniqTr = [];
     batches.forEach((b, i) => uniqTr.push(...(results[i] || b)));
     uniq.forEach((c, i) => { if (uniqTr[i] && uniqTr[i] !== c) cache.set(c, uniqTr[i]); });
     if (cache.size > 5000) cache.clear();
   }
-  return cues.map((c, i) => cache.get(c) || uniqTr[seen.get('u:' + c)] || c);
+  return cues.map((c, i) => (!noCache && cache.get(c)) || uniqTr[seen.get('u:' + c)] || c);
 }
 
 async function translateBatch(ctx, batch, target) {
-  const key = ctx.env && ctx.env.GEMINI_API_KEY;
+  const key = geminiKey(ctx);
   if (key) {
     const r = await translateGemini(ctx, batch, target, key).catch(() => null);
-    if (r) return r;
+    if (r) { if (ctx.__ytStats) ctx.__ytStats.geminiOk++; return r; }
+    if (ctx.__ytStats) { ctx.__ytStats.geminiFail++; ctx.__ytStats.fallback++; }
   }
   const r = await translateClients5(ctx, batch, target).catch(() => null);
   if (r) return r;
@@ -232,10 +378,15 @@ function numbered(batch) {
 }
 function parseNumbered(text, batch) {
   const out = batch.slice();
-  let hit = 0;
+  let hit = 0, lastIdx = -1;
   for (const line of String(text).split('\n')) {
     const m = line.match(/^\s*\[(\d+)\]\s*(.*)$/);
-    if (m && +m[1] < batch.length && m[2].trim()) { out[+m[1]] = m[2].trim(); hit++; }
+    if (m && +m[1] < batch.length) {
+      if (m[2].trim()) { out[+m[1]] = m[2].trim(); hit++; }
+      lastIdx = +m[1];
+    } else if (lastIdx >= 0 && line.trim() && out[lastIdx] !== batch[lastIdx]) {
+      out[lastIdx] += ' ' + line.trim(); // 模型把一行折成两行时接回本行，不串行
+    }
   }
   return hit > batch.length * 0.5 ? out : null;
 }
@@ -271,23 +422,47 @@ async function translateGoogleAlt(ctx, batch, target) {
 }
 
 async function translateGemini(ctx, batch, target, key) {
-  const model = (ctx.env && ctx.env.GEMINI_MODEL) || 'gemini-2.5-flash';
-  const prompt = '你是字幕翻译。把下面带编号的字幕逐行翻译成简体中文。要求：'
-    + '每行是一条独立字幕、对应一个时间点，相邻行只作上下文理解；'
-    + '只翻译本行内容，绝不把相邻行的内容合并进来或挪到别行，碎句就按碎句翻；'
-    + '口语自然像人说话，不要生硬直译，不要漏译或加戏；'
-    + '人名、专名保持一致；严格保持每行开头的 [编号] 不变，一行一条，不要加任何解释。\n'
+  // 现行免费模型链：首选失败（下线404/无免费层403/限流429）自动换下一个
+  const envModel = ctx.env && ctx.env.GEMINI_MODEL && String(ctx.env.GEMINI_MODEL).trim();
+  const models = envModel ? [envModel]
+    : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+  const prompt = '你是专业字幕翻译，把下面带编号的外语字幕逐行翻译成简体中文。\n'
+    + '背景：这是油管视频的自动识别字幕，原文可能有识别错字、碎句、口语省略，'
+    + '请结合相邻行上下文理解真实意思，错字按上下文纠正后再译。\n'
+    + '要求：\n'
+    + '1. 每行是一条独立字幕、对应一个时间点，只译本行内容，绝不把相邻行合并或挪行；碎句就按碎句译，但语气要连贯。\n'
+    + '2. 口语自然像真人说话，不要生硬直译，不要漏译、不要加戏、不要解释。\n'
+    + '3. 人名、专名、称呼全程保持一致；数字、时间、金额照原样。\n'
+    + '4. 韩语口语注意：하나하나 是「一个一个」不是「一一」，따뜻해 是「好暖和」，语气词和敬语按中文口语习惯处理。\n'
+    + '5. 严格保持每行开头的 [编号] 不变，一行一条、每条只占一行，译文里不要出现原文残留。\n'
     + numbered(batch);
-  const resp = await ctx.http.post(
-    'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-    {
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: { contents: [{ parts: [{ text: prompt }] }] },
-      timeout: 20000,
-    });
-  if (!resp || resp.status !== 200) return null;
-  const data = await resp.json();
-  const text = (((data.candidates || [])[0] || {}).content || {}).parts
-    ? data.candidates[0].content.parts.map(p => p.text || '').join('') : '';
-  return parseNumbered(text, batch);
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const resp = await ctx.http.post(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+        {
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: {
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.2 },
+          },
+          timeout: 25000,
+        }).catch(() => null);
+      if (!resp) { if (ctx.__ytStats) ctx.__ytStats.lastStatus = 0; break; }
+      if (ctx.__ytStats) ctx.__ytStats.lastStatus = resp.status;
+      if (resp.status === 429 && attempt === 0) {
+        await new Promise(r => setTimeout(r, 3000)); // 限流稍等重试一次
+        continue;
+      }
+      if (resp.status !== 200) break; // 404下线/403无免费层等：换下一个模型
+      const data = await resp.json().catch(() => null);
+      const parts = data && data.candidates && data.candidates[0]
+        && data.candidates[0].content && data.candidates[0].content.parts;
+      const text = parts ? parts.map(p => p.text || '').join('') : '';
+      const parsed = text ? parseNumbered(text, batch) : null;
+      if (parsed) return parsed;
+      break;
+    }
+  }
+  return null;
 }
