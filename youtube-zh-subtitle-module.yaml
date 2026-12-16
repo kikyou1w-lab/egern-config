@@ -20,8 +20,9 @@ mitm:
 scriptings:
   - http_response:
       name: "油管字幕翻中文"
-      match: "^https://(www|m)\\.youtube\\.com/api/timedtext"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js"
+      match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216b"
       body_required: true
       max_size: 4194304
-      timeout: 120
+      timeout: 30
+      update_interval: 3600

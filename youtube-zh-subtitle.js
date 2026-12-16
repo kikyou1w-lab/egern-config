@@ -5,6 +5,13 @@
 // 钥匙只从模块环境变量读，绝不写死在脚本里。
 
 export default async function (ctx) {
+  let original = null;
+  const passthrough = () => {
+    if (original === null) return; // 还没读 body，空返回=透传（文档写法）
+    // body 已被 text() 消费一次，空返回会把字幕弄没，必须原样交回
+    try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
+    return { headers: ctx.response.headers, body: original };
+  };
   try {
     const url = (ctx.request && ctx.request.url) || '';
     const lang = (url.match(/[?&]lang=([^&]+)/) || [])[1] || '';
@@ -12,7 +19,8 @@ export default async function (ctx) {
     if (/^zh/i.test(decodeURIComponent(lang))) return;
 
     const body = await ctx.response.text();
-    if (!body || body.length < 10) return;
+    original = body;
+    if (!body || body.length < 10) return passthrough();
 
     const fmt = ((url.match(/[?&]fmt=([^&]+)/) || [])[1] || '').toLowerCase();
     const target = (ctx.env && ctx.env.TARGET_LANG) || 'zh-CN';
@@ -62,7 +70,7 @@ export default async function (ctx) {
         if (t) cues.push(t);
         last = m.index + m[0].length;
       }
-      if (!parts.length) return;
+      if (!parts.length) return passthrough();
       const tail = body.slice(last);
       rebuild = (tr) => {
         let k = 0, out = '';
@@ -75,18 +83,19 @@ export default async function (ctx) {
       };
     }
 
-    if (!cues.length) return;
+    if (!cues.length) return passthrough();
     // 已经大半是中文就不翻
     const joined = cues.join('');
     const han = (joined.match(/[\u4e00-\u9fff]/g) || []).length;
-    if (han > joined.length * 0.3) return;
+    if (han > joined.length * 0.3) return passthrough();
 
     const translated = await translateAll(ctx, cues, target);
-    if (!translated || translated.length !== cues.length) return;
+    if (!translated || translated.length !== cues.length) return passthrough();
 
-    return { body: rebuild(translated) };
+    try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
+    return { headers: ctx.response.headers, body: rebuild(translated) };
   } catch (e) {
-    return; // 出错透传原字幕
+    return passthrough(); // 出错原样交回原字幕
   }
 }
 
@@ -98,22 +107,31 @@ function encodeXml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// 分批翻译：每批约 1200 字，用编号行对齐，防串行
+// 分批并行翻译：每批约 700 字，8 路并行；某批失败只保留该批原文，不整轨报废
 async function translateAll(ctx, cues, target) {
   const batches = [];
   let cur = [], len = 0;
   for (const c of cues) {
-    if (len + c.length > 1200 && cur.length) { batches.push(cur); cur = []; len = 0; }
+    if (len + c.length > 700 && cur.length) { batches.push(cur); cur = []; len = 0; }
     cur.push(c); len += c.length + 8;
   }
   if (cur.length) batches.push(cur);
 
-  const out = [];
-  for (const batch of batches) {
-    const tr = await translateBatch(ctx, batch, target);
-    if (!tr || tr.length !== batch.length) return null;
-    out.push(...tr);
+  const deadline = Date.now() + 18000; // 总耗时上限，超时交回原文不拖死字幕加载
+  const results = new Array(batches.length).fill(null);
+  let next = 0, anyOk = false;
+  async function worker() {
+    while (next < batches.length) {
+      if (Date.now() > deadline) return;
+      const i = next++;
+      const tr = await translateBatch(ctx, batches[i], target).catch(() => null);
+      if (tr && tr.length === batches[i].length) { results[i] = tr; anyOk = true; }
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(8, batches.length) }, worker));
+  if (!anyOk) return null;
+  const out = [];
+  batches.forEach((b, i) => out.push(...(results[i] || b)));
   return out;
 }
 
@@ -145,7 +163,7 @@ async function translateGoogle(ctx, batch, target) {
     + encodeURIComponent(target) + '&dt=t&q=' + q;
   const resp = await ctx.http.get(url, {
     headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
-    timeout: 20000,
+    timeout: 8000,
   });
   if (!resp || resp.status !== 200) return null;
   const data = await resp.json();
@@ -162,7 +180,7 @@ async function translateGemini(ctx, batch, target, key) {
     {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: { contents: [{ parts: [{ text: prompt }] }] },
-      timeout: 30000,
+      timeout: 12000,
     });
   if (!resp || resp.status !== 200) return null;
   const data = await resp.json();
