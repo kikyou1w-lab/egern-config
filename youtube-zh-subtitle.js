@@ -1,4 +1,7 @@
-// 油管字幕翻简体中文 — Egern 脚本 v7（请求+响应双脚本共用本文件）
+// 油管字幕翻简体中文 — Egern 脚本 v8（请求+响应双脚本共用本文件）
+// v7 真机报「载入字幕时发生错误」：Gemini 大批次+多模型重试+二次重试最坏拖约40秒，
+//  播放器等不及先报错。v8 硬总时限12秒必返回：Gemini限时、失败立刻落回免费机翻、
+//  机翻也失败原样透传；长轨自动跳过Gemini走机翻求快；空字幕用空格占位防播放器解析报错。
 // v6 真机反馈：仍两行相同中文叠着、中间夹韩文残片（DualSubs 已关，是本脚本问题）。
 // 根源：①自动字幕 cue 时长互相重叠，播放器把相邻两条同时叠着显示；
 //  ②cue 内多 seg/换行含上一行滚动重复，整段翻译后同一句出现两遍；
@@ -24,6 +27,9 @@ export default async function (ctx) {
     return clean !== url ? { url: clean } : undefined;
   }
 
+  const t0 = Date.now();
+  const deadline = t0 + 12000; // 硬总时限：12秒内必返回，绝不让播放器等到报错
+  const remain = () => deadline - Date.now();
   let original = null;
   let status = ctx.response.status || 200;
   const passthrough = () => {
@@ -44,7 +50,7 @@ export default async function (ctx) {
       const clean = stripParams(url);
       const resp = await ctx.http.get(clean, {
         headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
-        timeout: 15000,
+        timeout: Math.max(1000, Math.min(5000, remain() - 6000)),
       }).catch(() => null);
       if (!resp || resp.status !== 200) return passthrough();
       body = await resp.text();
@@ -83,7 +89,7 @@ export default async function (ctx) {
         events.forEach((e, i) => {
           if (e.aAppend) return;
           if (e.segs) {
-            e.segs = [{ utf8: assign.get(i) || '' }]; // 每 cue 只一个 seg、一行
+            e.segs = [{ utf8: assign.get(i) || ' ' }]; // 每 cue 只一个 seg、一行；空用空格防播放器报错
             // 时长封顶到下一条开始：开始时间不动，只防相邻 cue 重叠叠层
             const ns = nextStart.get(i);
             if (ns !== undefined && e.tStartMs !== undefined && e.dDurationMs) {
@@ -120,7 +126,7 @@ export default async function (ctx) {
         const out = lines.slice();
         cues.forEach((c, k) => {
           if (!c.lineIdxs.length) return;
-          out[c.lineIdxs[0]] = assign.get(c.lineIdxs[0]) || '';
+          out[c.lineIdxs[0]] = assign.get(c.lineIdxs[0]) || ' '; // 空行会截断vtt cue，用空格
           for (let x = 1; x < c.lineIdxs.length; x++) out[c.lineIdxs[x]] = ''; // 多行 cue 只留一行
           const nxt = cues[k + 1];
           if (nxt && c.startMs !== null && c.endMs !== null && nxt.startMs !== null
@@ -161,7 +167,7 @@ export default async function (ctx) {
               attrs = attrs.replace(/\bd="[\d.]+"/, 'd="' + Math.round(nt - t0) + '"');
             }
           }
-          out += p.head + '<' + p.tag + attrs + '>' + encodeXml(assign.get(i) || '') + '</' + p.tag + '>';
+          out += p.head + '<' + p.tag + attrs + '>' + encodeXml(assign.get(i) || ' ') + '</' + p.tag + '>';
         });
         return out + tail;
       };
@@ -177,8 +183,8 @@ export default async function (ctx) {
 
     ctx.__ytStats = { geminiOk: 0, geminiFail: 0, fallback: 0, lastStatus: 0 };
     const translated = await Promise.race([
-      translateAll(ctx, items.map(it => it.text), target),
-      new Promise(r => setTimeout(() => r(null), 30000)),
+      translateAll(ctx, items.map(it => it.text), target, false, deadline),
+      new Promise(r => setTimeout(() => r(null), Math.max(500, remain()))),
     ]);
     if (!translated) return passthrough();
     notifyGeminiState(ctx);
@@ -188,10 +194,10 @@ export default async function (ctx) {
     translated.forEach((t, k) => {
       if (/[\uac00-\ud7a3]/.test(t || '') && !/[\u4e00-\u9fff]/.test(t || '')) badIdx.push(k);
     });
-    if (badIdx.length && badIdx.length < items.length) {
+    if (badIdx.length && badIdx.length < items.length && remain() > 3000) {
       const retry = await Promise.race([
-        translateAll(ctx, badIdx.map(k => items[k].text), target, true),
-        new Promise(r => setTimeout(() => r(null), 10000)),
+        translateAll(ctx, badIdx.map(k => items[k].text), target, true, deadline),
+        new Promise(r => setTimeout(() => r(null), Math.max(500, remain() - 300))),
       ]).catch(() => null);
       if (retry) badIdx.forEach((k, x) => { if (retry[x]) translated[k] = retry[x]; });
     }
@@ -319,7 +325,7 @@ function notifyGeminiState(ctx) {
   } catch (e) {}
 }
 
-async function translateAll(ctx, cues, target, noCache) {
+async function translateAll(ctx, cues, target, noCache, deadline) {
   const cache = (globalThis.__ytZhCacheV7 ||= new Map());
   const uniq = [], seen = new Map();
   cues.forEach((c, i) => {
@@ -329,9 +335,11 @@ async function translateAll(ctx, cues, target, noCache) {
   let uniqTr = uniq.slice();
   if (uniq.length) {
     // Gemini 免费层限流严：大批次、低并行；免费机翻：小批次高并行求快
-    const useGemini = !!geminiKey(ctx);
-    const batchSize = useGemini ? 6000 : 3500;
-    const workers = useGemini ? 3 : 16;
+    const totalChars = uniq.reduce((a, c) => a + c.length, 0);
+    // 长轨 Gemini 必然超时：直接走免费机翻求快，绝不拖到播放器报错
+    const useGemini = !!geminiKey(ctx) && totalChars <= 10000;
+    const batchSize = useGemini ? 3000 : 3500;
+    const workers = useGemini ? 6 : 16;
     const batches = [];
     let cur = [], len = 0;
     for (const c of uniq) {
@@ -340,19 +348,19 @@ async function translateAll(ctx, cues, target, noCache) {
     }
     if (cur.length) batches.push(cur);
 
-    const deadline = Date.now() + 28000;
+    if (!deadline) deadline = Date.now() + 11000;
     const results = new Array(batches.length).fill(null);
     let next = 0, anyOk = false;
     async function worker() {
       while (next < batches.length) {
         if (Date.now() > deadline) return;
         const i = next++;
-        const tr = await translateBatch(ctx, batches[i], target).catch(() => null);
+        const tr = await translateBatch(ctx, batches[i], target, deadline, useGemini).catch(() => null);
         if (tr) { results[i] = tr; anyOk = true; }
       }
     }
     await Promise.all(Array.from({ length: Math.min(workers, batches.length) }, worker));
-    if (!anyOk && !seen.size) return null;
+    if (!anyOk) return null; // 全失败原样透传，绝不回填残片
     uniqTr = [];
     batches.forEach((b, i) => uniqTr.push(...(results[i] || b)));
     uniq.forEach((c, i) => { if (uniqTr[i] && uniqTr[i] !== c) cache.set(c, uniqTr[i]); });
@@ -361,16 +369,19 @@ async function translateAll(ctx, cues, target, noCache) {
   return cues.map((c, i) => (!noCache && cache.get(c)) || uniqTr[seen.get('u:' + c)] || c);
 }
 
-async function translateBatch(ctx, batch, target) {
+async function translateBatch(ctx, batch, target, deadline, useGemini) {
   const key = geminiKey(ctx);
-  if (key) {
-    const r = await translateGemini(ctx, batch, target, key).catch(() => null);
+  const remain = () => (deadline || Date.now() + 11000) - Date.now();
+  if (key && useGemini && remain() > 5000) {
+    const r = await translateGemini(ctx, batch, target, key, deadline).catch(() => null);
     if (r) { if (ctx.__ytStats) ctx.__ytStats.geminiOk++; return r; }
     if (ctx.__ytStats) { ctx.__ytStats.geminiFail++; ctx.__ytStats.fallback++; }
   }
-  const r = await translateClients5(ctx, batch, target).catch(() => null);
+  if (remain() < 1200) return null;
+  const r = await translateClients5(ctx, batch, target, deadline).catch(() => null);
   if (r) return r;
-  return translateGoogleAlt(ctx, batch, target).catch(() => null);
+  if (remain() < 2000) return null;
+  return translateGoogleAlt(ctx, batch, target, deadline).catch(() => null);
 }
 
 function numbered(batch) {
@@ -391,7 +402,7 @@ function parseNumbered(text, batch) {
   return hit > batch.length * 0.5 ? out : null;
 }
 
-async function translateClients5(ctx, batch, target) {
+async function translateClients5(ctx, batch, target, deadline) {
   const resp = await ctx.http.post(
     'https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=' + encodeURIComponent(target),
     {
@@ -400,7 +411,7 @@ async function translateClients5(ctx, batch, target) {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'q=' + encodeURIComponent(numbered(batch)),
-      timeout: 20000,
+      timeout: Math.max(1000, Math.min(6000, (deadline || Date.now()+11000) - Date.now() - 300)),
     });
   if (!resp || resp.status !== 200) return null;
   const data = await resp.json();
@@ -408,12 +419,12 @@ async function translateClients5(ctx, batch, target) {
   return text ? parseNumbered(text, batch) : null;
 }
 
-async function translateGoogleAlt(ctx, batch, target) {
+async function translateGoogleAlt(ctx, batch, target, deadline) {
   const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='
     + encodeURIComponent(target) + '&dt=t&q=' + encodeURIComponent(numbered(batch));
   const resp = await ctx.http.get(url, {
     headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
-    timeout: 15000,
+    timeout: Math.max(1000, Math.min(4000, (deadline || Date.now()+11000) - Date.now() - 300)),
   });
   if (!resp || resp.status !== 200) return null;
   const data = await resp.json();
@@ -421,11 +432,11 @@ async function translateGoogleAlt(ctx, batch, target) {
   return parseNumbered(text, batch);
 }
 
-async function translateGemini(ctx, batch, target, key) {
+async function translateGemini(ctx, batch, target, key, deadline) {
   // 现行免费模型链：首选失败（下线404/无免费层403/限流429）自动换下一个
   const envModel = ctx.env && ctx.env.GEMINI_MODEL && String(ctx.env.GEMINI_MODEL).trim();
   const models = envModel ? [envModel]
-    : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+    : ['gemini-3.6-flash', 'gemini-flash-latest']; // 只试2个模型，绝不逐个拖时间
   const prompt = '你是专业字幕翻译，把下面带编号的外语字幕逐行翻译成简体中文。\n'
     + '背景：这是油管视频的自动识别字幕，原文可能有识别错字、碎句、口语省略，'
     + '请结合相邻行上下文理解真实意思，错字按上下文纠正后再译。\n'
@@ -437,7 +448,9 @@ async function translateGemini(ctx, batch, target, key) {
     + '5. 严格保持每行开头的 [编号] 不变，一行一条、每条只占一行，译文里不要出现原文残留。\n'
     + numbered(batch);
   for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 1; attempt++) {
+      const remainMs = (deadline || Date.now() + 11000) - Date.now();
+      if (remainMs < 5000) return null; // 留足机翻兜底时间
       const resp = await ctx.http.post(
         'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
         {
@@ -446,14 +459,11 @@ async function translateGemini(ctx, batch, target, key) {
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: { temperature: 0.2 },
           },
-          timeout: 25000,
+          timeout: Math.max(1500, Math.min(5000, remainMs - 3000)), // 给机翻留3.5秒
         }).catch(() => null);
-      if (!resp) { if (ctx.__ytStats) ctx.__ytStats.lastStatus = 0; break; }
+      if (!resp) { if (ctx.__ytStats) ctx.__ytStats.lastStatus = 0; return null; } // 超时不换模型再拖，立刻落回机翻
       if (ctx.__ytStats) ctx.__ytStats.lastStatus = resp.status;
-      if (resp.status === 429 && attempt === 0) {
-        await new Promise(r => setTimeout(r, 3000)); // 限流稍等重试一次
-        continue;
-      }
+      if (resp.status === 429) return null; // 限流不等待重试，立刻落回机翻
       if (resp.status !== 200) break; // 404下线/403无免费层等：换下一个模型
       const data = await resp.json().catch(() => null);
       const parts = data && data.candidates && data.candidates[0]
