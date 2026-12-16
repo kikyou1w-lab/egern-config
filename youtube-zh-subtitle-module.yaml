@@ -1,5 +1,5 @@
 name: "油管字幕翻中文"
-description: "油管 App 里选任意原语言字幕轨，自动翻译成简体中文，时间轴不变。v5：一层中文字幕（去掉滚动两行和重复句）、合并碎句整句翻更准、提速。填 Gemini 钥匙译得更自然准确。需要开启解密（MITM）并装好证书。"
+description: "油管 App 里选任意原语言字幕轨，自动翻译成简体中文，时间轴不变。v6：一层中文字幕，逐条翻译逐条回填、时间轴严丝合缝对齐原字幕，提速。填 Gemini 钥匙译得更自然准确。需要开启解密（MITM）并装好证书。"
 author: "kikyou1w-lab"
 icon: "captions.bubble.fill"
 
@@ -21,13 +21,13 @@ scriptings:
   - http_request:
       name: "油管字幕翻中文-请求"
       match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216e"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216f"
       timeout: 5
       update_interval: 60
   - http_response:
       name: "油管字幕翻中文"
       match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216e"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216f"
       body_required: true
       max_size: 8388608
       timeout: 60

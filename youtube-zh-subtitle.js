@@ -1,16 +1,16 @@
-// 油管字幕翻简体中文 — Egern 脚本 v5（请求+响应双脚本共用本文件）
-// v4 已真机通。v5 优化老板反馈的三件事：两层字幕、出来慢、不够准。
-// 两层根源：油管自动字幕是「滚动两行」格式（json3 里每条主字幕后跟一条
-// aAppend 换行事件，播放器把上一句和下一句叠着显示）；再叠 DualSubs 双语
-// 模块就会同句重复两遍。v5 脚本侧全部处理：
-//  1) json3 去掉 aAppend 滚动事件、每条时长封顶到下一条开始，只显示一层；
-//  2) 相邻碎句（没说完的半句）合并成整句再翻，译文更准、闪烁更少；
-//  3) 同一句重复出现只显示一次；去掉 >> 说话人标记、[음악] 类标注、
-//     译文里夹的韩文残片；已是中文（被别的模块翻过）直接透传不二次翻。
-// 提速：相同句子只翻一次（去重+全局缓存）、批次约3500字带上下文、
-//  16 路并行。整轨一次返回，油管不给播放位置，没法只翻当前段，
-//  只能把整轨总耗时压到最低（本地实测见汇报）。
-// 准确：合并整句+整批带上下文翻；填 GEMINI_API_KEY 走 Gemini 更自然准确，
+// 油管字幕翻简体中文 — Egern 脚本 v6（请求+响应双脚本共用本文件）
+// v5 真机反馈：翻译不跟字幕严丝合缝。根源是 v5 把相邻碎句合并成整句后，
+// 整句译文塞进第一条 cue、第二条留空，译文提前出现、后面又空一段；
+// 相邻同句去重留空、时长封顶改掉原结束时间，也都会让时机对不上。
+// v6 改法（时间轴优先）：
+//  1) 逐条 cue 翻译、逐条回填，绝不跨 cue 合并回填；相邻行只在同一批
+//     编号里作翻译上下文，译文内容不许挪到别的 cue；
+//  2) 每条 cue 的 tStartMs / dDurationMs 原样保留，不封顶、不改起止；
+//  3) 只去掉 aAppend 滚动换行事件避免叠成两层，主 cue 一条不少、顺序不变；
+//  4) 不再相邻同句去重留空，原字幕在哪个时间出现，译文就在哪个时间出现；
+//     只清 >> 标记、[음악] 类标注、译文里夹的韩文残片；已是中文透传。
+// 提速保留：相同句子只翻一次（缓存）、批次约3500字、16 路并行。
+// 准确：整批带上下文逐行翻；填 GEMINI_API_KEY 走 Gemini 更自然准确，
 //  免费端点是机翻、质量有上限。钥匙只从模块环境变量读，绝不写死。
 // 兜底不变：缺行保留原文、任何异常原样交回原字幕，绝不报错丢字幕。
 
@@ -73,18 +73,10 @@ export default async function (ctx) {
       rebuild = (assign) => {
         const kept = [];
         events.forEach((e, i) => {
-          if (e.aAppend) return;
+          if (e.aAppend) return; // 只去滚动换行事件；主 cue 起止时间原样不动
           if (e.segs) e.segs = [{ utf8: assign.get(i) || '' }];
           kept.push(e);
         });
-        // 时长封顶到下一条开始，避免上一句赖着不走叠成两层
-        for (let k = 0; k < kept.length; k++) {
-          const e = kept[k], nx = kept[k + 1];
-          if (e.segs && nx && typeof e.tStartMs === 'number' && typeof nx.tStartMs === 'number') {
-            const gap = nx.tStartMs - e.tStartMs;
-            if (gap > 0) e.dDurationMs = Math.min(e.dDurationMs || gap, gap);
-          }
-        }
         data.events = kept;
         return JSON.stringify(data);
       };
@@ -131,31 +123,18 @@ export default async function (ctx) {
     const hangul = (joined.match(/[\uac00-\ud7a3]/g) || []).length;
     if (han > joined.length * 0.2 && hangul < joined.length * 0.05) return passthrough(); // 已被翻成中文，不二次翻
 
-    // 合并相邻碎句：上一组没以句末标点收尾且不长，就并到一组整句翻
-    const groups = [];
-    for (const it of items) {
-      const g = groups[groups.length - 1];
-      if (g && g.items.length < 2 && g.text.length < 40 && !/[。！？!?…~.]$/.test(g.text)) {
-        g.items.push(it);
-        g.text += ' ' + it.text;
-      } else {
-        groups.push({ items: [it], text: it.text });
-      }
-    }
-
+    // 逐条 cue 翻译、逐条回填：相邻行同批编号只作上下文，绝不合并回填、
+    // 绝不把后一句内容提前塞进前一条、绝不留空 cue 造成时间错位。
     const translated = await Promise.race([
-      translateAll(ctx, groups.map(g => g.text), target),
+      translateAll(ctx, items.map(it => it.text), target),
       new Promise(r => setTimeout(() => r(null), 22000)),
     ]);
     if (!translated) return passthrough();
 
     const assign = new Map();
-    let prevShown = '';
-    groups.forEach((g, k) => {
-      let txt = cleanTranslated(translated[k] || '');
-      if (txt && txt === prevShown) txt = ''; // 相邻同句只显示一次
-      if (txt) prevShown = txt;
-      g.items.forEach((it, j) => assign.set(it.pos, j === 0 ? txt : ''));
+    items.forEach((it, k) => {
+      const txt = cleanTranslated(translated[k] || '');
+      assign.set(it.pos, txt || it.text); // 翻空就保留原文，该时间点不空白
     });
 
     try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
@@ -174,14 +153,9 @@ function cleanCue(s) {
     .trim();
 }
 
-// 译文清理：去 >>、条内重复句、夹带的韩文残片（纯韩文=翻译失败，保留原文不空白）
+// 译文清理：只去 >> 和夹带的韩文残片；不删重复句、不动内容归属，保时间对齐
 function cleanTranslated(s) {
   let t = String(s).replace(/>>/g, ' ').replace(/\s+/g, ' ').trim();
-  // 同一条内整句重复两遍（如「啊，事情发生了。啊，事情发生了。」）只留一遍
-  const parts = t.split(/(?<=[。！？!?])/).map(x => x.trim()).filter(Boolean);
-  const seen = new Set(), uniq = [];
-  for (const p of parts) { if (!seen.has(p)) { seen.add(p); uniq.push(p); } }
-  t = uniq.join('');
   if (/[\u4e00-\u9fff]/.test(t)) {
     t = t.replace(/[\uac00-\ud7a3\u1100-\u11ff]+/g, ' ').replace(/\s+/g, ' ')
          .replace(/\s+([，。！？、])/g, '$1').trim();
@@ -299,7 +273,9 @@ async function translateGoogleAlt(ctx, batch, target) {
 async function translateGemini(ctx, batch, target, key) {
   const model = (ctx.env && ctx.env.GEMINI_MODEL) || 'gemini-2.5-flash';
   const prompt = '你是字幕翻译。把下面带编号的字幕逐行翻译成简体中文。要求：'
-    + '结合上下文理解再翻，口语自然像人说话，不要生硬直译，不要漏译或加戏；'
+    + '每行是一条独立字幕、对应一个时间点，相邻行只作上下文理解；'
+    + '只翻译本行内容，绝不把相邻行的内容合并进来或挪到别行，碎句就按碎句翻；'
+    + '口语自然像人说话，不要生硬直译，不要漏译或加戏；'
     + '人名、专名保持一致；严格保持每行开头的 [编号] 不变，一行一条，不要加任何解释。\n'
     + numbered(batch);
   const resp = await ctx.http.post(
