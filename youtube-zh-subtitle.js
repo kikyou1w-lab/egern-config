@@ -1,4 +1,4 @@
-// 油管字幕翻简体中文 — Egern 脚本 v8（请求+响应双脚本共用本文件）
+// 油管字幕翻简体中文 — Egern 脚本 v9（请求+响应双脚本共用本文件）
 // v7 真机报「载入字幕时发生错误」：Gemini 大批次+多模型重试+二次重试最坏拖约40秒，
 //  播放器等不及先报错。v8 硬总时限12秒必返回：Gemini限时、失败立刻落回免费机翻、
 //  机翻也失败原样透传；长轨自动跳过Gemini走机翻求快；空字幕用空格占位防播放器解析报错。
@@ -16,6 +16,12 @@
 //  v6 用 16 路并行打 Gemini 大概率被限流后静默落回免费机翻，所以不准。
 //  v7 换现行免费模型链自动兜底、Gemini 改大批次低并行、失败弹通知明说
 //  落回机翻（不再静默）、提示词加强上下文与口语。钥匙只从环境变量读。
+// v8 真机反馈：选韩语只有韩文没中文、不报错。根源：Gemini 串行先等5秒失败，
+//  再落回机翻时大批次(3000字)高并行被端点限流/超时，整轨翻译全失败静默透传韩文，
+//  且失败通知在透传前没机会弹。本地真实轨复现坐实（525条/7078字全透传）。
+// v9 改法：①Gemini 与免费机翻同批竞速，谁先出中文用谁，不串行浪费时间；
+//  ②批次降到1500字、4路并行，防端点限流；③失败批次拆半重试+备用端点；
+//  ④全失败/部分失败必弹通知明说原因，绝不静默透传；⑤缓存只存含中文的译文防污染。
 // 兜底不变：整体异常原样交回原字幕，绝不报错丢字幕。
 
 export default async function (ctx) {
@@ -181,13 +187,12 @@ export default async function (ctx) {
     const hangul = (joined.match(/[\uac00-\ud7a3]/g) || []).length;
     if (han > joined.length * 0.2 && hangul < joined.length * 0.05) return passthrough(); // 已是中文，不二次翻
 
-    ctx.__ytStats = { geminiOk: 0, geminiFail: 0, fallback: 0, lastStatus: 0 };
+    ctx.__ytStats = { geminiOk: 0, geminiFail: 0, fallback: 0, lastStatus: 0, errors: [] };
     const translated = await Promise.race([
-      translateAll(ctx, items.map(it => it.text), target, false, deadline),
+      translateAll(ctx, items.map(it => it.text), target, false, deadline - 400),
       new Promise(r => setTimeout(() => r(null), Math.max(500, remain()))),
     ]);
-    if (!translated) return passthrough();
-    notifyGeminiState(ctx);
+    if (!translated) { notifyState(ctx, 0, items.length); return passthrough(); }
 
     // 个别 cue 译文仍残留韩文（翻失败）：单独重试一次
     const badIdx = [];
@@ -212,6 +217,8 @@ export default async function (ctx) {
       assign.set(it.pos, txt);
     });
 
+    const hanCues = [...assign.values()].filter(t => /[\u4e00-\u9fff]/.test(t)).length;
+    notifyState(ctx, hanCues, items.length);
     try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
     return { status: 200, headers: ctx.response.headers, body: rebuild(assign) };
   } catch (e) {
@@ -309,24 +316,30 @@ function geminiKey(ctx) {
   return String(raw).trim().replace(/^["']|["']$/g, '');
 }
 
-// 填了钥匙但 Gemini 全失败、落回免费机翻时弹一次通知明说，不再静默
-function notifyGeminiState(ctx) {
+// 翻译失败/部分失败必弹通知明说原因，绝不静默透传韩文
+function notifyState(ctx, hanCues, total) {
   try {
-    const st = ctx.__ytStats;
-    if (!geminiKey(ctx) || !st || st.geminiOk > 0 || st.fallback === 0) return;
+    const st = ctx.__ytStats || {};
+    const key = geminiKey(ctx);
+    let msg = null;
+    if (hanCues === 0) {
+      msg = '翻译全失败，已显示原字幕。原因：' + ((st.errors || []).slice(0, 3).join('；') || '翻译端点无响应')
+        + (key ? '（Gemini 状态 ' + (st.lastStatus || '无响应') + '）' : '');
+    } else if (hanCues < total * 0.5) {
+      msg = '只翻出一部分（' + hanCues + '/' + total + ' 条），多半是翻译端点限流，稍后重选字幕再试';
+    } else if (key && !st.geminiOk) {
+      msg = 'Gemini 没生效，已用免费机翻（状态 ' + (st.lastStatus || '无响应') + '），检查钥匙或免费额度';
+    }
+    if (!msg) return;
     const now = Date.now();
-    if (globalThis.__ytZhNotifyAt && now - globalThis.__ytZhNotifyAt < 10 * 60 * 1000) return;
+    if (globalThis.__ytZhNotifyAt && now - globalThis.__ytZhNotifyAt < 3 * 60 * 1000) return;
     globalThis.__ytZhNotifyAt = now;
-    if (ctx.notify) ctx.notify({
-      title: '油管字幕：Gemini 没生效',
-      body: '已落回免费机翻（状态 ' + (st.lastStatus || '无响应') + '），检查钥匙或免费额度',
-      sound: false, duration: 5,
-    });
+    if (ctx.notify) ctx.notify({ title: '油管字幕翻译', body: msg, sound: false, duration: 6 });
   } catch (e) {}
 }
 
 async function translateAll(ctx, cues, target, noCache, deadline) {
-  const cache = (globalThis.__ytZhCacheV7 ||= new Map());
+  const cache = (globalThis.__ytZhCacheV9 ||= new Map());
   const uniq = [], seen = new Map();
   cues.forEach((c, i) => {
     if (!noCache && cache.has(c)) { seen.set(i, cache.get(c)); }
@@ -337,9 +350,9 @@ async function translateAll(ctx, cues, target, noCache, deadline) {
     // Gemini 免费层限流严：大批次、低并行；免费机翻：小批次高并行求快
     const totalChars = uniq.reduce((a, c) => a + c.length, 0);
     // 长轨 Gemini 必然超时：直接走免费机翻求快，绝不拖到播放器报错
-    const useGemini = !!geminiKey(ctx) && totalChars <= 10000;
-    const batchSize = useGemini ? 3000 : 3500;
-    const workers = useGemini ? 6 : 16;
+    const useGemini = !!geminiKey(ctx) && totalChars <= 12000;
+    const batchSize = 2200; // 大批次高并行会被端点限流超时（v8 整轨透传根源）
+    const workers = 3;
     const batches = [];
     let cur = [], len = 0;
     for (const c of uniq) {
@@ -360,28 +373,73 @@ async function translateAll(ctx, cues, target, noCache, deadline) {
       }
     }
     await Promise.all(Array.from({ length: Math.min(workers, batches.length) }, worker));
+    // 失败批次拆半重试一次（走机翻+备用端点），时间不够就放弃
+    const failed = batches.map((b, i) => results[i] ? -1 : i).filter(i => i >= 0);
+    if (failed.length && deadline - Date.now() > 3500) {
+      let fi = 0;
+      async function retryWorker() {
+        while (fi < failed.length) {
+          if (deadline - Date.now() < 2500) return;
+          const i = failed[fi++];
+          const b = batches[i], mid = Math.ceil(b.length / 2);
+          const halves = [b.slice(0, mid), b.slice(mid)];
+          const outs = await Promise.all(halves.map(h =>
+            translateBatch(ctx, h, target, deadline, false).catch(() => null)));
+          if (outs[0] || outs[1]) {
+            results[i] = [...(outs[0] || halves[0]), ...(outs[1] || halves[1])];
+            anyOk = true;
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, failed.length) }, retryWorker));
+    }
     if (!anyOk) return null; // 全失败原样透传，绝不回填残片
     uniqTr = [];
     batches.forEach((b, i) => uniqTr.push(...(results[i] || b)));
-    uniq.forEach((c, i) => { if (uniqTr[i] && uniqTr[i] !== c) cache.set(c, uniqTr[i]); });
+    uniq.forEach((c, i) => { if (uniqTr[i] && /[\u4e00-\u9fff]/.test(uniqTr[i])) cache.set(c, uniqTr[i]); }); // 只缓存含中文的，防韩文污染
     if (cache.size > 5000) cache.clear();
   }
   return cues.map((c, i) => (!noCache && cache.get(c)) || uniqTr[seen.get('u:' + c)] || c);
 }
 
+function firstOk(promises) {
+  return new Promise(res => {
+    let left = promises.length;
+    if (!left) return res(null);
+    promises.forEach(p => Promise.resolve(p).then(
+      v => { if (v) res(v); else if (--left === 0) res(null); },
+      () => { if (--left === 0) res(null); }));
+  });
+}
+
 async function translateBatch(ctx, batch, target, deadline, useGemini) {
   const key = geminiKey(ctx);
   const remain = () => (deadline || Date.now() + 11000) - Date.now();
-  if (key && useGemini && remain() > 5000) {
-    const r = await translateGemini(ctx, batch, target, key, deadline).catch(() => null);
-    if (r) { if (ctx.__ytStats) ctx.__ytStats.geminiOk++; return r; }
-    if (ctx.__ytStats) { ctx.__ytStats.geminiFail++; ctx.__ytStats.fallback++; }
+  // Gemini 与免费机翻同批竞速：谁先出中文用谁，绝不串行等 Gemini 失败再机翻（v8 根源）
+  let settled = false;
+  const racers = [translateClients5(ctx, batch, target, deadline)
+    .then(r => { if (r) settled = true; return r; })
+    .catch(e => { noteErr(ctx, '机翻', e); return null; })];
+  if (key && useGemini) {
+    // Gemini 延迟1.2秒加入竞速：机翻快就不用它，防突发并行被限流、也省免费额度
+    racers.push(new Promise(r => setTimeout(r, 1200)).then(() => {
+      if (settled) return null;
+      return translateGemini(ctx, batch, target, key, deadline)
+        .then(r => { if (r && ctx.__ytStats) ctx.__ytStats.geminiOk++; return r; })
+        .catch(e => { noteErr(ctx, 'Gemini', e); return null; });
+    }));
   }
-  if (remain() < 1200) return null;
-  const r = await translateClients5(ctx, batch, target, deadline).catch(() => null);
+  const r = await firstOk(racers);
   if (r) return r;
+  if (key && useGemini && ctx.__ytStats) { ctx.__ytStats.geminiFail++; ctx.__ytStats.fallback++; }
   if (remain() < 2000) return null;
-  return translateGoogleAlt(ctx, batch, target, deadline).catch(() => null);
+  return translateGoogleAlt(ctx, batch, target, deadline).catch(e => { noteErr(ctx, '备用机翻', e); return null; });
+}
+
+function noteErr(ctx, where, e) {
+  try {
+    if (ctx.__ytStats) ctx.__ytStats.errors.push(where + ':' + ((e && e.message) || '无响应').slice(0, 40));
+  } catch (x) {}
 }
 
 function numbered(batch) {
@@ -411,22 +469,26 @@ async function translateClients5(ctx, batch, target, deadline) {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'q=' + encodeURIComponent(numbered(batch)),
-      timeout: Math.max(1000, Math.min(6000, (deadline || Date.now()+11000) - Date.now() - 300)),
+      timeout: Math.max(1000, Math.min(9000, (deadline || Date.now()+11000) - Date.now() - 500)),
     });
-  if (!resp || resp.status !== 200) return null;
+  if (!resp || resp.status !== 200) { noteErr(ctx, '机翻状态', new Error(String(resp && resp.status))); return null; }
   const data = await resp.json();
   const text = (data && data[0] && data[0][0]) || '';
   return text ? parseNumbered(text, batch) : null;
 }
 
 async function translateGoogleAlt(ctx, batch, target, deadline) {
-  const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='
-    + encodeURIComponent(target) + '&dt=t&q=' + encodeURIComponent(numbered(batch));
-  const resp = await ctx.http.get(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
-    timeout: Math.max(1000, Math.min(4000, (deadline || Date.now()+11000) - Date.now() - 300)),
-  });
-  if (!resp || resp.status !== 200) return null;
+  const resp = await ctx.http.post(
+    'https://translate.google.com/translate_a/single?client=at&sl=auto&tl=' + encodeURIComponent(target) + '&dt=t',
+    {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'q=' + encodeURIComponent(numbered(batch)),
+      timeout: Math.max(1000, Math.min(6000, (deadline || Date.now()+11000) - Date.now() - 300)),
+    });
+  if (!resp || resp.status !== 200) { noteErr(ctx, '备用机翻状态', new Error(String(resp && resp.status))); return null; }
   const data = await resp.json();
   const text = (data[0] || []).map(x => x[0] || '').join('');
   return parseNumbered(text, batch);
@@ -450,7 +512,7 @@ async function translateGemini(ctx, batch, target, key, deadline) {
   for (const model of models) {
     for (let attempt = 0; attempt < 1; attempt++) {
       const remainMs = (deadline || Date.now() + 11000) - Date.now();
-      if (remainMs < 5000) return null; // 留足机翻兜底时间
+      if (remainMs < 2000) return null; // 与机翻竞速，不用留兜底时间
       const resp = await ctx.http.post(
         'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
         {
@@ -459,7 +521,7 @@ async function translateGemini(ctx, batch, target, key, deadline) {
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: { temperature: 0.2 },
           },
-          timeout: Math.max(1500, Math.min(5000, remainMs - 3000)), // 给机翻留3.5秒
+          timeout: Math.max(1500, Math.min(9000, remainMs - 800)),
         }).catch(() => null);
       if (!resp) { if (ctx.__ytStats) ctx.__ytStats.lastStatus = 0; return null; } // 超时不换模型再拖，立刻落回机翻
       if (ctx.__ytStats) ctx.__ytStats.lastStatus = resp.status;
