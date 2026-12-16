@@ -1,32 +1,32 @@
-// 油管字幕翻简体中文 — Egern 脚本 v4（请求+响应双脚本共用本文件）
-// 实测根因：给 timedtext 加 tlang=zh-Hans 走油管官方翻译，服务器对机房/共享节点 IP
-// 直接回 429，油管 App 就报「载入字幕时发生错误」（原字幕不带 tlang 是 200）。
-// v4 改法：
-//  1) 请求脚本：剥掉 URL 里的 tlang / subtype 参数，永远拿原字幕轨，不触发 429；
-//     也顺带化解与 DualSubs 等模块同时开时的参数冲突。
-//  2) 响应脚本：本地把整轨字幕翻成中文。翻译走 clients5.google.com 免费端点
-//     （实测不被限流；translate.googleapis.com 那个端点实测频繁 429，只作备用）。
-//     大批次（约2600字）POST、6路并行，662条韩语字幕实测约10秒翻完。
-//  3) 缺行/某批失败只保留该条原文，绝不整轨报废；任何异常原样交回原字幕。
-//  4) 上游若已回 429/错误页（比如别的模块加了 tlang），自动去掉参数重新拉原字幕再翻。
-// 可选：模块设置填 GEMINI_API_KEY 走 Gemini（更自然），失败自动落回免费端点。
-// 钥匙只从模块环境变量读，绝不写死在脚本里。
+// 油管字幕翻简体中文 — Egern 脚本 v5（请求+响应双脚本共用本文件）
+// v4 已真机通。v5 优化老板反馈的三件事：两层字幕、出来慢、不够准。
+// 两层根源：油管自动字幕是「滚动两行」格式（json3 里每条主字幕后跟一条
+// aAppend 换行事件，播放器把上一句和下一句叠着显示）；再叠 DualSubs 双语
+// 模块就会同句重复两遍。v5 脚本侧全部处理：
+//  1) json3 去掉 aAppend 滚动事件、每条时长封顶到下一条开始，只显示一层；
+//  2) 相邻碎句（没说完的半句）合并成整句再翻，译文更准、闪烁更少；
+//  3) 同一句重复出现只显示一次；去掉 >> 说话人标记、[음악] 类标注、
+//     译文里夹的韩文残片；已是中文（被别的模块翻过）直接透传不二次翻。
+// 提速：相同句子只翻一次（去重+全局缓存）、批次约3500字带上下文、
+//  16 路并行。整轨一次返回，油管不给播放位置，没法只翻当前段，
+//  只能把整轨总耗时压到最低（本地实测见汇报）。
+// 准确：合并整句+整批带上下文翻；填 GEMINI_API_KEY 走 Gemini 更自然准确，
+//  免费端点是机翻、质量有上限。钥匙只从模块环境变量读，绝不写死。
+// 兜底不变：缺行保留原文、任何异常原样交回原字幕，绝不报错丢字幕。
 
 export default async function (ctx) {
   const url = (ctx.request && ctx.request.url) || '';
   if (!url.includes('/api/timedtext')) return;
 
-  // ---- 请求脚本（还没有响应）：剥掉 tlang/subtype，拿原轨 ----
   if (!ctx.response) {
     const clean = stripParams(url);
     return clean !== url ? { url: clean } : undefined;
   }
 
-  // ---- 响应脚本 ----
   let original = null;
   let status = ctx.response.status || 200;
   const passthrough = () => {
-    if (original === null) return; // 还没读 body，空返回=透传
+    if (original === null) return;
     try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
     return { status, headers: ctx.response.headers, body: original };
   };
@@ -34,12 +34,11 @@ export default async function (ctx) {
   try {
     const langMatches = [...url.matchAll(/[?&]lang=([^&#]+)/g)];
     const lang = langMatches.length ? langMatches[langMatches.length - 1][1] : '';
-    if (/^zh([_-]|$)/i.test(decodeURIComponent(lang))) return; // 本来中文轨不动
+    if (/^zh([_-]|$)/i.test(decodeURIComponent(lang))) return;
 
     let body = await ctx.response.text();
     original = body;
 
-    // 上游报错（429 等）或回的是错误页：去掉 tlang/subtype 重新拉原字幕
     if (status !== 200 || !body || body.trimStart().startsWith('<html') || body.trimStart().startsWith('<!DOCTYPE')) {
       const clean = stripParams(url);
       const resp = await ctx.http.get(clean, {
@@ -59,33 +58,49 @@ export default async function (ctx) {
     let target = (ctx.env && ctx.env.TARGET_LANG) || 'zh-CN';
     if (/^zh-Hans$/i.test(target)) target = 'zh-CN';
 
-    let cues = [];
+    // items: [{pos, text}] pos 是该格式里的定位；rebuild(assign) assign: Map pos->文本
+    let items = [];
     let rebuild = null;
 
     if (fmt === 'json3' || body.trimStart().startsWith('{')) {
       const data = JSON.parse(body);
       const events = data.events || [];
-      const idx = [];
       events.forEach((e, i) => {
-        if (!e.segs) return;
-        const t = e.segs.map(s => s.utf8 || '').join('').replace(/\s+/g, ' ').trim();
-        if (t) { idx.push(i); cues.push(t); }
+        if (!e.segs || e.aAppend) return; // aAppend 是滚动换行事件，去掉=只显示一层
+        const t = cleanCue(e.segs.map(s => s.utf8 || '').join(''));
+        if (t) items.push({ pos: i, text: t });
       });
-      rebuild = (tr) => {
-        idx.forEach((ei, k) => { events[ei].segs = [{ utf8: tr[k] }]; });
+      rebuild = (assign) => {
+        const kept = [];
+        events.forEach((e, i) => {
+          if (e.aAppend) return;
+          if (e.segs) e.segs = [{ utf8: assign.get(i) || '' }];
+          kept.push(e);
+        });
+        // 时长封顶到下一条开始，避免上一句赖着不走叠成两层
+        for (let k = 0; k < kept.length; k++) {
+          const e = kept[k], nx = kept[k + 1];
+          if (e.segs && nx && typeof e.tStartMs === 'number' && typeof nx.tStartMs === 'number') {
+            const gap = nx.tStartMs - e.tStartMs;
+            if (gap > 0) e.dDurationMs = Math.min(e.dDurationMs || gap, gap);
+          }
+        }
+        data.events = kept;
         return JSON.stringify(data);
       };
     } else if (body.includes('WEBVTT')) {
       const lines = body.split('\n');
-      const pos = [];
       let inCue = false;
       lines.forEach((ln, i) => {
         if (ln.includes('-->')) { inCue = true; return; }
         if (inCue && ln.trim() === '') { inCue = false; return; }
-        if (inCue && ln.trim()) { pos.push(i); cues.push(ln.replace(/<[^>]+>/g, '').trim()); }
+        if (inCue && ln.trim()) {
+          const t = cleanCue(ln.replace(/<[^>]+>/g, ''));
+          if (t) items.push({ pos: i, text: t });
+        }
       });
-      rebuild = (tr) => {
-        pos.forEach((li, k) => { lines[li] = tr[k]; });
+      rebuild = (assign) => {
+        assign.forEach((txt, li) => { lines[li] = txt; });
         return lines.join('\n');
       };
     } else {
@@ -94,40 +109,84 @@ export default async function (ctx) {
       let m, last = 0;
       while ((m = re.exec(body)) !== null) {
         const inner = m[3].replace(/<[^>]+>/g, '');
-        const t = decodeXml(inner).replace(/\s+/g, ' ').trim();
+        const t = cleanCue(decodeXml(inner));
         parts.push({ head: body.slice(last, m.index), tag: m[1], attrs: m[2], text: t });
-        if (t) cues.push(t);
+        if (t) items.push({ pos: parts.length - 1, text: t });
         last = m.index + m[0].length;
       }
       if (!parts.length) return passthrough();
       const tail = body.slice(last);
-      rebuild = (tr) => {
-        let k = 0, out = '';
-        for (const p of parts) {
-          out += p.head;
-          const txt = p.text ? tr[k++] : '';
-          out += '<' + p.tag + p.attrs + '>' + encodeXml(txt) + '</' + p.tag + '>';
-        }
+      rebuild = (assign) => {
+        let out = '';
+        parts.forEach((p, i) => {
+          out += p.head + '<' + p.tag + p.attrs + '>' + encodeXml(assign.get(i) || '') + '</' + p.tag + '>';
+        });
         return out + tail;
       };
     }
 
-    if (!cues.length) return passthrough();
-    const joined = cues.join('');
+    if (!items.length) return passthrough();
+    const joined = items.map(x => x.text).join('');
     const han = (joined.match(/[\u4e00-\u9fff]/g) || []).length;
-    if (han > joined.length * 0.3) return passthrough(); // 已经大半中文
+    const hangul = (joined.match(/[\uac00-\ud7a3]/g) || []).length;
+    if (han > joined.length * 0.2 && hangul < joined.length * 0.05) return passthrough(); // 已被翻成中文，不二次翻
+
+    // 合并相邻碎句：上一组没以句末标点收尾且不长，就并到一组整句翻
+    const groups = [];
+    for (const it of items) {
+      const g = groups[groups.length - 1];
+      if (g && g.items.length < 2 && g.text.length < 40 && !/[。！？!?…~.]$/.test(g.text)) {
+        g.items.push(it);
+        g.text += ' ' + it.text;
+      } else {
+        groups.push({ items: [it], text: it.text });
+      }
+    }
 
     const translated = await Promise.race([
-      translateAll(ctx, cues, target),
-      new Promise(r => setTimeout(() => r(null), 22000)), // 硬上限：超时交回原文，绝不拖死字幕加载
+      translateAll(ctx, groups.map(g => g.text), target),
+      new Promise(r => setTimeout(() => r(null), 22000)),
     ]);
     if (!translated) return passthrough();
 
+    const assign = new Map();
+    let prevShown = '';
+    groups.forEach((g, k) => {
+      let txt = cleanTranslated(translated[k] || '');
+      if (txt && txt === prevShown) txt = ''; // 相邻同句只显示一次
+      if (txt) prevShown = txt;
+      g.items.forEach((it, j) => assign.set(it.pos, j === 0 ? txt : ''));
+    });
+
     try { ctx.response.headers.delete('content-length'); ctx.response.headers.delete('content-encoding'); } catch (e) {}
-    return { status: 200, headers: ctx.response.headers, body: rebuild(translated) };
+    return { status: 200, headers: ctx.response.headers, body: rebuild(assign) };
   } catch (e) {
     return passthrough();
   }
+}
+
+// 原文清理：去 >> 说话人标记、[음악] 类标注、多余空白
+function cleanCue(s) {
+  return String(s)
+    .replace(/>>/g, ' ')
+    .replace(/\[[^\]]{0,20}\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// 译文清理：去 >>、条内重复句、夹带的韩文残片（纯韩文=翻译失败，保留原文不空白）
+function cleanTranslated(s) {
+  let t = String(s).replace(/>>/g, ' ').replace(/\s+/g, ' ').trim();
+  // 同一条内整句重复两遍（如「啊，事情发生了。啊，事情发生了。」）只留一遍
+  const parts = t.split(/(?<=[。！？!?])/).map(x => x.trim()).filter(Boolean);
+  const seen = new Set(), uniq = [];
+  for (const p of parts) { if (!seen.has(p)) { seen.add(p); uniq.push(p); } }
+  t = uniq.join('');
+  if (/[\u4e00-\u9fff]/.test(t)) {
+    t = t.replace(/[\uac00-\ud7a3\u1100-\u11ff]+/g, ' ').replace(/\s+/g, ' ')
+         .replace(/\s+([，。！？、])/g, '$1').trim();
+  }
+  return t;
 }
 
 function stripParams(url) {
@@ -145,30 +204,42 @@ function encodeXml(s) {
 }
 
 async function translateAll(ctx, cues, target) {
-  const batches = [];
-  let cur = [], len = 0;
-  for (const c of cues) {
-    if (len + c.length > 2600 && cur.length) { batches.push(cur); cur = []; len = 0; }
-    cur.push(c); len += c.length + 8;
-  }
-  if (cur.length) batches.push(cur);
-
-  const deadline = Date.now() + 25000;
-  const results = new Array(batches.length).fill(null);
-  let next = 0, anyOk = false;
-  async function worker() {
-    while (next < batches.length) {
-      if (Date.now() > deadline) return;
-      const i = next++;
-      const tr = await translateBatch(ctx, batches[i], target).catch(() => null);
-      if (tr) { results[i] = tr; anyOk = true; }
+  // 相同句子只翻一次；全局缓存跨请求复用（上下文不保留也无害）
+  const cache = (globalThis.__ytZhCache ||= new Map());
+  const uniq = [], seen = new Map();
+  cues.forEach((c, i) => {
+    if (cache.has(c)) { seen.set(i, cache.get(c)); }
+    else if (!seen.has('u:' + c)) { seen.set('u:' + c, uniq.length); uniq.push(c); }
+  });
+  let uniqTr = uniq.slice();
+  if (uniq.length) {
+    const batches = [];
+    let cur = [], len = 0;
+    for (const c of uniq) {
+      if (len + c.length > 3500 && cur.length) { batches.push(cur); cur = []; len = 0; }
+      cur.push(c); len += c.length + 8;
     }
+    if (cur.length) batches.push(cur);
+
+    const deadline = Date.now() + 25000;
+    const results = new Array(batches.length).fill(null);
+    let next = 0, anyOk = false;
+    async function worker() {
+      while (next < batches.length) {
+        if (Date.now() > deadline) return;
+        const i = next++;
+        const tr = await translateBatch(ctx, batches[i], target).catch(() => null);
+        if (tr) { results[i] = tr; anyOk = true; }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(16, batches.length) }, worker));
+    if (!anyOk && !seen.size) return null;
+    uniqTr = [];
+    batches.forEach((b, i) => uniqTr.push(...(results[i] || b)));
+    uniq.forEach((c, i) => { if (uniqTr[i] && uniqTr[i] !== c) cache.set(c, uniqTr[i]); });
+    if (cache.size > 5000) cache.clear();
   }
-  await Promise.all(Array.from({ length: Math.min(6, batches.length) }, worker));
-  if (!anyOk) return null;
-  const out = [];
-  batches.forEach((b, i) => out.push(...(results[i] || b)));
-  return out;
+  return cues.map((c, i) => cache.get(c) || uniqTr[seen.get('u:' + c)] || c);
 }
 
 async function translateBatch(ctx, batch, target) {
@@ -185,7 +256,6 @@ async function translateBatch(ctx, batch, target) {
 function numbered(batch) {
   return batch.map((t, i) => '[' + i + '] ' + t.replace(/\n/g, ' ')).join('\n');
 }
-// 部分缺行也接受：缺的那条保留原文，不整批报废
 function parseNumbered(text, batch) {
   const out = batch.slice();
   let hit = 0;
@@ -228,8 +298,10 @@ async function translateGoogleAlt(ctx, batch, target) {
 
 async function translateGemini(ctx, batch, target, key) {
   const model = (ctx.env && ctx.env.GEMINI_MODEL) || 'gemini-2.5-flash';
-  const prompt = '把下面带编号的字幕逐行翻译成简体中文，口语自然、不要生硬。'
-    + '严格保持每行开头的 [编号] 不变，一行一条，不要加任何解释。\n' + numbered(batch);
+  const prompt = '你是字幕翻译。把下面带编号的字幕逐行翻译成简体中文。要求：'
+    + '结合上下文理解再翻，口语自然像人说话，不要生硬直译，不要漏译或加戏；'
+    + '人名、专名保持一致；严格保持每行开头的 [编号] 不变，一行一条，不要加任何解释。\n'
+    + numbered(batch);
   const resp = await ctx.http.post(
     'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
     {
