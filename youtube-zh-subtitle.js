@@ -1,4 +1,16 @@
-// 油管字幕翻简体中文 — Egern 脚本 v10（请求+响应双脚本共用本文件）
+// 油管字幕翻简体中文 — Egern 脚本 v11（请求+响应双脚本共用本文件）
+// v11 修大块长文（老板录屏：一条字幕塞好几句、整屏重复、停留很久）+ 所有视频自动开字幕：
+//  根源：v10 的 12000 字大批次/Gemini 整轨会把多条编号合并进一条，parseNumbered 又把
+//  无编号续行全粘到上一条，译文无长度上限、相邻重复不去重，于是整块长文重复显示。
+//  改法：①编号解析严格化：行内多个编号拆开、重复/倒序编号丢弃、续行只在不超长时接回；
+//  ②每条 cue 译文按原文长度封顶（超长只留前几句/截断），绝不回填多条内容；
+//  ③相邻相同/近重复译文只显示一次；④时长封顶到下一条且最长 6 秒，缺时长补默认；
+//  ⑤批次降到 6000 字、缓存换新版防旧大块污染、竞速结果做质量检查（超长条多就不用）。
+//  自动开字幕（通用规则，不针对单视频）：拦截 player/get_watch 请求+响应，
+//  请求侧开 autoCaptionsDefaultOn，响应侧把默认字幕轨设为原声语言轨并写
+//  visibility=ON/hasDefaultTrack/captionsInitialState=ON_REQUIRED，播放器进视频自动
+//  加载原语言轨 -> timedtext 被本脚本翻成中文。JSON 与 App 的 Protobuf 二进制都处理；
+//  解析不出的响应原样交回，绝不弄坏起播。字段号对照公开的 DualSubs/Hey 起播脚本核实。
 // v10 提速（真实轨662条/6908字实测）：端点单请求延迟2.5~7秒且与批次大小关系不大，
 //  并行越多单请求越慢（服务端按IP排队），双路竞速复制请求反而更慢；v9的6批3并行
 //  要跑2波。v10：①机翻改12000字大批次（本轨单批一次请求）；②Gemini改整轨单次
@@ -31,6 +43,9 @@
 
 export default async function (ctx) {
   const url = (ctx.request && ctx.request.url) || '';
+  if (/\/youtubei\/v1\/(player|get_watch)(\?|$)/.test(url)) {
+    try { return await handlePlayer(ctx, url); } catch (e) { return undefined; }
+  }
   if (!url.includes('/api/timedtext')) return;
 
   if (!ctx.response) {
@@ -101,11 +116,13 @@ export default async function (ctx) {
           if (e.aAppend) return;
           if (e.segs) {
             e.segs = [{ utf8: assign.get(i) || ' ' }]; // 每 cue 只一个 seg、一行；空用空格防播放器报错
-            // 时长封顶到下一条开始：开始时间不动，只防相邻 cue 重叠叠层
-            const ns = nextStart.get(i);
-            if (ns !== undefined && e.tStartMs !== undefined && e.dDurationMs) {
-              const cap = ns - e.tStartMs;
-              if (cap > 0 && e.dDurationMs > cap) e.dDurationMs = cap;
+            // 时长封顶：到下一条开始为止且最长6秒；缺时长补默认，绝不停留很久
+            if (e.tStartMs !== undefined) {
+              const ns = nextStart.get(i);
+              let cap = 6000;
+              if (ns !== undefined) cap = Math.min(cap, ns - e.tStartMs);
+              if (cap <= 0) cap = 800;
+              if (!e.dDurationMs || e.dDurationMs > cap) e.dDurationMs = cap;
             }
           }
           kept.push(e);
@@ -140,10 +157,13 @@ export default async function (ctx) {
           out[c.lineIdxs[0]] = assign.get(c.lineIdxs[0]) || ' '; // 空行会截断vtt cue，用空格
           for (let x = 1; x < c.lineIdxs.length; x++) out[c.lineIdxs[x]] = ''; // 多行 cue 只留一行
           const nxt = cues[k + 1];
-          if (nxt && c.startMs !== null && c.endMs !== null && nxt.startMs !== null
-              && c.endMs > nxt.startMs && nxt.startMs > c.startMs) {
-            out[c.timingIdx] = out[c.timingIdx].replace(
-              /(-->\s*)\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3}/, '$1' + vttStamp(nxt.startMs));
+          if (c.startMs !== null && c.endMs !== null) {
+            let endCap = c.startMs + 6000;
+            if (nxt && nxt.startMs !== null && nxt.startMs > c.startMs) endCap = Math.min(endCap, nxt.startMs);
+            if (c.endMs > endCap) {
+              out[c.timingIdx] = out[c.timingIdx].replace(
+                /(-->\s*)\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3}/, '$1' + vttStamp(Math.max(endCap, c.startMs + 800)));
+            }
           }
         });
         return out.join('\n');
@@ -170,12 +190,24 @@ export default async function (ctx) {
         let out = '';
         parts.forEach((p, i) => {
           let attrs = p.attrs;
-          const t0 = attrNum(attrs, 't'), d0 = attrNum(attrs, 'd');
           const nxt = parts[i + 1];
-          if (t0 !== null && d0 !== null && nxt) {
-            const nt = attrNum(nxt.attrs, 't');
-            if (nt !== null && nt > t0 && d0 > nt - t0) {
-              attrs = attrs.replace(/\bd="[\d.]+"/, 'd="' + Math.round(nt - t0) + '"');
+          const t0 = attrNum(attrs, 't'), d0 = attrNum(attrs, 'd');
+          if (t0 !== null) {
+            let cap = 6000;
+            const nt = nxt ? attrNum(nxt.attrs, 't') : null;
+            if (nt !== null) cap = Math.min(cap, nt - t0);
+            if (cap <= 0) cap = 800;
+            if (d0 === null) attrs += ' d="' + Math.round(Math.min(cap, 3000)) + '"';
+            else if (d0 > cap) attrs = attrs.replace(/\bd="[\d.]+"/, 'd="' + Math.round(cap) + '"');
+          } else {
+            const st = attrNum(attrs, 'start'), du = attrNum(attrs, 'dur');
+            if (st !== null) {
+              let capS = 6;
+              const nst = nxt ? attrNum(nxt.attrs, 'start') : null;
+              if (nst !== null) capS = Math.min(capS, nst - st);
+              if (capS <= 0) capS = 0.8;
+              if (du === null) attrs += ' dur="' + Math.min(capS, 3).toFixed(3) + '"';
+              else if (du > capS) attrs = attrs.replace(/\bdur="[\d.]+"/, 'dur="' + capS.toFixed(3) + '"');
             }
           }
           out += p.head + '<' + p.tag + attrs + '>' + encodeXml(assign.get(i) || ' ') + '</' + p.tag + '>';
@@ -213,12 +245,16 @@ export default async function (ctx) {
     }
 
     const assign = new Map();
+    let prevShown = '';
     items.forEach((it, k) => {
-      let txt = cleanTranslated(translated[k] || '');
+      let txt = capCueText(cleanTranslated(translated[k] || ''), it.text);
       if (!txt) {
         // 译文为空/只剩韩文残片：留空，绝不回填韩文原文（截图里的韩文残片就是这么来的）
-        txt = /[\uac00-\ud7a3]/.test(it.text) ? '' : it.text;
+        txt = /[\uac00-\ud7a3]/.test(it.text) ? '' : capCueText(it.text, it.text);
       }
+      // 相邻重复只显示一次：自动字幕相邻 cue 常是同一句滚动重复，译文相同/近重复就留空
+      if (txt && prevShown && isNearDuplicate(txt, prevShown)) txt = '';
+      if (txt) prevShown = txt;
       assign.set(it.pos, txt);
     });
 
@@ -266,18 +302,69 @@ function dedupeSentences(t) {
     if (head === tail) { parts = parts.slice(0, p).concat(parts.slice(p * 2)); p = 0; }
   }
   const out = [];
+  const seenSent = new Set();
   for (const p of parts) {
-    if (out.length && out[out.length - 1].trim() === p.trim()) continue;
+    const key = p.trim().replace(/[\s，。！？、,.!?~…]/g, '');
+    if (key && seenSent.has(key)) continue; // 同一句在一条里重复多遍只留一遍
+    if (key) seenSent.add(key);
     out.push(p);
   }
-  return out.join(' ').replace(/\s+([，。！？、])/g, '$1').trim();
+  const joined = out.join(' ').replace(/\s+([，。！？、])/g, '$1').trim();
+  return collapseRepeatedPhrase(joined); // 无标点重复短语也折叠
+}
+
+function collapseRepeatedPhrase(t) {
+  let s = String(t);
+  for (let len = Math.floor(s.length / 2); len >= 4; len--) {
+    const unit = s.slice(0, len);
+    if (!unit.trim()) continue;
+    let rest = s, count = 0;
+    while (rest.startsWith(unit)) { rest = rest.slice(len); count++; }
+    if (count >= 2 && rest.length < len) return (unit + rest).trim();
+  }
+  const m = s.match(/(.{4,20}?)(?:[，。！？、\s]*\1){2,}/);
+  if (m) s = s.replace(m[0], m[1]);
+  return s;
+}
+
+// 每条 cue 只回填自己那句：按原文长度封顶，超长先按句截、再硬截
+function capCueText(txt, source) {
+  let t = String(txt || '').replace(/\s+/g, ' ').trim();
+  if (!t) return t;
+  const srcLen = String(source || '').length;
+  const maxLen = Math.max(26, Math.min(64, Math.round(srcLen * 2.4) + 14));
+  if (t.length <= maxLen) return t;
+  const sentences = t.split(/(?<=[。！？.!?…])\s*/).filter(Boolean);
+  let acc = '';
+  for (const sen of sentences) {
+    if (acc && (acc + sen).length > maxLen) break;
+    acc += sen;
+    if (acc.length >= maxLen * 0.7) break;
+  }
+  t = acc || t;
+  if (t.length > maxLen) {
+    const cut = t.slice(0, maxLen);
+    const punct = Math.max(cut.lastIndexOf('，'), cut.lastIndexOf('、'), cut.lastIndexOf(' '));
+    t = (punct > maxLen * 0.55 ? cut.slice(0, punct) : cut).trim();
+  }
+  return t;
+}
+
+function isNearDuplicate(a, b) {
+  const norm = (x) => String(x).replace(/[\s，。！？、,.!?~…·・\-]/g, '');
+  const na = norm(a), nb = norm(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const short = na.length <= nb.length ? na : nb;
+  const long = na.length <= nb.length ? nb : na;
+  return short.length >= 6 && long.includes(short) && short.length / long.length >= 0.75;
 }
 
 // 译文清理：强制单行、去韩文残片、去重复句、去残留符号碎片
 function cleanTranslated(s) {
   let t = String(s).split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   t = [...new Set(t)].join(' ');
-  t = t.replace(/>>/g, ' ');
+  t = t.replace(/>>/g, ' ').replace(/(?:\[\d+[^\]]*\]|【\d+】)/g, ' '); // 去合并残留的编号标记
   // 韩文残片一律清掉（含夹在中文中间的），连带清掉它前后的孤立符号
   t = t.replace(/[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]+/g, ' ');
   t = t.replace(/(^|\s)[\-~·•]+(?=\s|$)/g, ' ');
@@ -344,7 +431,7 @@ function notifyState(ctx, hanCues, total) {
 }
 
 async function translateAll(ctx, cues, target, noCache, deadline) {
-  const cache = (globalThis.__ytZhCacheV9 ||= new Map());
+  const cache = (globalThis.__ytZhCacheV11 ||= new Map()); // 换缓存版，旧大块译文不带过来
   const uniq = [], seen = new Map();
   cues.forEach((c, i) => {
     if (!noCache && cache.has(c)) { seen.set(i, cache.get(c)); }
@@ -363,14 +450,15 @@ async function translateAll(ctx, cues, target, noCache, deadline) {
       if (cur.length) out.push(cur);
       return out;
     };
-    // 机翻：12000字大批次（本轨单批一次请求，实测请求数越少越快，并行复制竞速反而排队更慢）
-    const machine = runBatches(ctx, makeBatches(12000), target, deadline,
+    // 机翻：6000字批次（v10 的12000字整轨一批会把多条编号合并成大块；6000仍是
+    // 一两批、请求数少保速度，严格解析+长度封顶兜底不再出大块）
+    const machine = runBatches(ctx, makeBatches(6000), target, deadline,
       (b) => translateMachineBatch(ctx, b, target, deadline));
     // Gemini：整轨单次调用立即竞速，不再每批调一次、也不延迟1.2秒；
     // 超长轨拆7000字大批次并行。谁先完整出中文用谁。
     const racers = [machine];
     if (geminiKey(ctx) && totalChars <= 20000) {
-      racers.push(runBatches(ctx, makeBatches(7000), target, deadline,
+      racers.push(runBatches(ctx, makeBatches(6000), target, deadline,
         (b) => translateGemini(ctx, b, target, geminiKey(ctx), deadline)
           .catch(e => { noteErr(ctx, 'Gemini', e); return null; }))
         .then(r => {
@@ -381,7 +469,7 @@ async function translateAll(ctx, cues, target, noCache, deadline) {
     }
     const best = await firstAcceptable(racers, uniq);
     if (!best) return null; // 全失败原样透传，绝不回填残片
-    uniqTr = best;
+    uniqTr = best.map((t, i) => capCueText(cleanTranslated(t || ''), uniq[i]) || t);
     const missing = uniq.map((c, i) => i).filter(i =>
       /[\uac00-\ud7a3]/.test(uniq[i]) && !/[\u4e00-\u9fff]/.test(uniqTr[i] || ''));
     if (missing.length > uniq.length * 0.2 && deadline - Date.now() > 3500) {
@@ -444,9 +532,12 @@ async function runBatches(ctx, batches, target, deadline, fn) {
 // 谁先交出覆盖率>=80%的完整译文用谁；先交但覆盖太低的先放着，等另一条，
 // 两条都交了选覆盖高的。绝不等慢的那条拖时间。
 function firstAcceptable(promises, uniq) {
-  const coverage = (tr) => tr
-    ? tr.filter((t, i) => t && (t !== uniq[i] || /[\u4e00-\u9fff]/.test(t))).length / uniq.length
-    : 0;
+  const coverage = (tr) => {
+    if (!tr) return 0;
+    const covered = tr.filter((t, i) => t && (t !== uniq[i] || /[\u4e00-\u9fff]/.test(t))).length / uniq.length;
+    const overlong = tr.filter((t, i) => t && t.length > Math.max(40, uniq[i].length * 3 + 20)).length / uniq.length;
+    return overlong > 0.05 ? covered * 0.5 : covered; // 多条合并成大块的结果降权，等另一条
+  };
   return new Promise(res => {
     let left = promises.length, best = null, bestCov = 0, done = false;
     if (!left) return res(null);
@@ -480,15 +571,24 @@ function numbered(batch) {
 }
 function parseNumbered(text, batch) {
   const out = batch.slice();
+  const filled = new Set();
   let hit = 0, lastIdx = -1;
-  for (const line of String(text).split('\n')) {
-    const m = line.match(/^\s*(?:\[(\d+)[^\]]*\]|【(\d+)】)\s*(.*)$/);
-    const idx = m ? +(m[1] !== undefined ? m[1] : m[2]) : -1;
-    if (m && idx < batch.length) {
-      if (m[3].trim()) { out[idx] = m[3].trim(); hit++; }
+  // 行内多个编号（整批被合并成一段）先拆开，每段只归自己的编号
+  const normalized = String(text)
+    .replace(/\s*(?:\[(\d+)[^\]]*\]|【(\d+)】)\s*/g, (m, a, b) => '\n[' + (a !== undefined ? a : b) + '] ');
+  for (const line of normalized.split('\n')) {
+    const m = line.match(/^\s*\[(\d+)\]\s*(.*)$/);
+    if (m) {
+      const idx = +m[1];
+      // 重复/倒序编号（模型把整段又重复一遍）直接丢弃，绝不粘到别的 cue
+      if (idx >= batch.length || filled.has(idx) || idx < lastIdx) { lastIdx = Math.max(lastIdx, idx); continue; }
       lastIdx = idx;
-    } else if (lastIdx >= 0 && line.trim() && out[lastIdx] !== batch[lastIdx]) {
-      out[lastIdx] += ' ' + line.trim(); // 模型把一行折成两行时接回本行，不串行
+      const val = capCueText(m[2].trim(), batch[idx]);
+      if (val) { out[idx] = val; filled.add(idx); hit++; }
+    } else if (lastIdx >= 0 && line.trim() && filled.has(lastIdx)) {
+      // 无编号续行只在接上不超长时才接回本行，防整段长文粘成一块
+      const joined = out[lastIdx] + ' ' + line.trim();
+      if (joined.length <= Math.max(26, Math.min(64, batch[lastIdx].length * 2.4 + 14))) out[lastIdx] = joined;
     }
   }
   return hit > batch.length * 0.5 ? out : null;
@@ -571,4 +671,305 @@ async function translateGemini(ctx, batch, target, key, deadline) {
     }
   }
   return null;
+}
+
+// ================= 自动开字幕（所有视频通用） =================
+// 进视频不用点：player/get_watch 请求开 autoCaptionsDefaultOn，响应把默认字幕轨
+// 设为原声语言轨并标记强制开启，播放器自动加载 timedtext，本脚本再翻成中文。
+// Web 是 JSON，App（youtubei.googleapis.com）是 Protobuf 二进制，两条路都走；
+// 任何解析失败都原样交回原始字节，绝不弄坏起播。
+
+async function handlePlayer(ctx, url) {
+  const isWatch = url.includes('/get_watch');
+  if (!ctx.response) {
+    // 请求侧
+    let buf = null;
+    try { buf = new Uint8Array(await ctx.request.arrayBuffer()); } catch (e) { return undefined; }
+    if (!buf || !buf.length) return undefined;
+    const patched = patchPlayerRequest(buf, isWatch);
+    const headers = ctx.request.headers;
+    try { headers.delete('content-length'); } catch (e) {}
+    return { headers, body: patched || buf };
+  }
+  // 响应侧
+  let buf = null;
+  try { buf = new Uint8Array(await ctx.response.arrayBuffer()); } catch (e) { return undefined; }
+  if (!buf || !buf.length) return undefined;
+  const patched = (ctx.response.status === 200) ? patchPlayerResponse(buf, isWatch) : null;
+  const headers = ctx.response.headers;
+  try { headers.delete('content-length'); headers.delete('content-encoding'); } catch (e) {}
+  return { status: ctx.response.status || 200, headers, body: patched || buf };
+}
+
+function looksJson(buf) {
+  for (let i = 0; i < Math.min(buf.length, 64); i++) {
+    const c = buf[i];
+    if (c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09) continue;
+    return c === 0x7b; // {
+  }
+  return false;
+}
+function bytesToText(buf) { return new TextDecoder('utf-8').decode(buf); }
+function textToBytes(t) { return new TextEncoder().encode(t); }
+
+// 选原声轨：ASR 轨语种=原声，优先同语种人工轨，其次 ASR；无 ASR 取首条非中文；全中文取简中
+function pickTrackIndex(tracks, audioTrackId) {
+  if (!tracks.length) return -1;
+  const meta = tracks.map((t, i) => ({
+    i,
+    lang: String(t.languageCode || '').toLowerCase(),
+    primary: String(t.languageCode || '').toLowerCase().split('-')[0],
+    asr: String(t.kind || '').toLowerCase() === 'asr' || String(t.vssId || '').toLowerCase().startsWith('a.'),
+  }));
+  let spoken = '';
+  if (audioTrackId) {
+    const pre = String(audioTrackId).split('.')[0].toLowerCase();
+    if (meta.some(m => m.primary === pre.split('-')[0])) spoken = pre;
+  }
+  if (!spoken) { const a = meta.find(m => m.asr && m.primary); if (a) spoken = a.lang; }
+  const isZh = (m) => ['zh', 'cmn', 'yue'].includes(m.primary);
+  if (spoken) {
+    const sp = spoken.split('-')[0];
+    if (['zh', 'cmn', 'yue'].includes(sp)) {
+      const hit = meta.find(m => !m.asr && /zh-(hans|cn|sg)$/.test(m.lang)) || meta.find(m => !m.asr && isZh(m)) || meta.find(isZh);
+      if (hit) return hit.i;
+    } else {
+      const hit = meta.find(m => !m.asr && m.lang === spoken)
+        || meta.find(m => !m.asr && m.primary === sp)
+        || meta.find(m => m.asr && m.primary === sp);
+      if (hit) return hit.i;
+    }
+  }
+  const nonZh = meta.find(m => m.primary && !isZh(m));
+  if (nonZh) return nonZh.i;
+  const zh = meta.find(m => /zh-(hans|cn|sg)$/.test(m.lang)) || meta[0];
+  return zh.i;
+}
+
+function patchPlayerRequest(buf, isWatch) {
+  try {
+    if (looksJson(buf)) {
+      const obj = JSON.parse(bytesToText(buf));
+      const cpc = obj && obj.playbackContext && obj.playbackContext.contentPlaybackContext;
+      if (!cpc) return null;
+      cpc.autoCaptionsDefaultOn = true;
+      return textToBytes(JSON.stringify(obj));
+    }
+    // Protobuf：player 请求 field4=playbackContext -> field1=contentPlaybackContext
+    // 其 field4/6/8/9 为自动字幕相关开关；get_watch 的 field2 内嵌 player 请求
+    const patchPlayerReq = (bytes) => {
+      const top = pbParse(bytes);
+      const f4 = top.findIndex(f => f.fn === 4 && f.wt === 2);
+      if (f4 < 0) return null;
+      const pc = pbParse(top[f4].val);
+      const f1 = pc.findIndex(f => f.fn === 1 && f.wt === 2);
+      if (f1 < 0) return null;
+      const cpc = pbParse(pc[f1].val).filter(f => ![4, 6, 8, 9].includes(f.fn));
+      for (const fn of [4, 6, 8, 9]) cpc.push({ raw: pbVarintField(fn, 1) });
+      pc[f1] = { raw: pbLenField(1, pbJoin(cpc)) };
+      top[f4] = { raw: pbLenField(4, pbJoin(pc)) };
+      return pbJoin(top);
+    };
+    if (!isWatch) return patchPlayerReq(buf);
+    const top = pbParse(buf);
+    const f2 = top.findIndex(f => f.fn === 2 && f.wt === 2);
+    if (f2 < 0) return patchPlayerReq(buf);
+    // 守卫：field2 内须有 11 位 videoId（field2 字符串）才认定是内嵌 player 请求
+    const inner = pbParse(top[f2].val);
+    const vid = inner.find(f => f.fn === 2 && f.wt === 2);
+    if (!vid || vid.val.length !== 11) return null;
+    const patchedInner = patchPlayerReq(top[f2].val);
+    if (!patchedInner) return null;
+    top[f2] = { raw: pbLenField(2, patchedInner) };
+    return pbJoin(top);
+  } catch (e) { return null; }
+}
+
+function patchPlayerResponse(buf, isWatch) {
+  try {
+    if (looksJson(buf)) {
+      const obj = JSON.parse(bytesToText(buf));
+      const tlr = obj && obj.captions && obj.captions.playerCaptionsTracklistRenderer;
+      if (!tlr || !Array.isArray(tlr.captionTracks) || !tlr.captionTracks.length) return null;
+      tlr.captionTracks = tlr.captionTracks.map(t => ({ ...t, isTranslatable: true }));
+      const applyAudio = (at) => {
+        const idx = pickTrackIndex(tlr.captionTracks, (at && at.audioTrackId) || '');
+        const indices = Array.isArray(at && at.captionTrackIndices) ? [...at.captionTrackIndices] : [];
+        if (!indices.includes(idx)) indices.push(idx);
+        return {
+          ...(at || {}), captionTrackIndices: indices, defaultCaptionTrackIndex: idx,
+          visibility: 'ON', hasDefaultTrack: true,
+          captionsInitialState: 'CAPTIONS_INITIAL_STATE_ON_REQUIRED',
+        };
+      };
+      if (Array.isArray(tlr.audioTracks) && tlr.audioTracks.length) {
+        tlr.audioTracks = tlr.audioTracks.map(applyAudio);
+      } else {
+        tlr.audioTracks = [applyAudio(null)];
+        tlr.defaultAudioTrackIndex = 0;
+      }
+      const defPos = Math.min(tlr.defaultAudioTrackIndex || 0, tlr.audioTracks.length - 1);
+      tlr.defaultCaptionTrackIndex = tlr.audioTracks[defPos].defaultCaptionTrackIndex;
+      return textToBytes(JSON.stringify(obj));
+    }
+    // Protobuf 响应
+    const patchPlayer = (bytes) => {
+      const top = pbParse(bytes);
+      const f10 = top.findIndex(f => f.fn === 10 && f.wt === 2); // captions
+      if (f10 < 0) return null;
+      const cap = pbParse(top[f10].val);
+      const tlrIdx = cap.findIndex(f => f.fn === 51621377 && f.wt === 2);
+      if (tlrIdx < 0) return null;
+      const patchedTlr = patchTracklistProto(cap[tlrIdx].val);
+      if (!patchedTlr) return null;
+      cap[tlrIdx] = { raw: pbLenField(51621377, patchedTlr) };
+      top[f10] = { raw: pbLenField(10, pbJoin(cap)) };
+      return pbJoin(top);
+    };
+    if (!isWatch) return patchPlayer(buf);
+    // get_watch：field1 contents[] -> field2 player 响应，逐块都试
+    const top = pbParse(buf);
+    let changed = false;
+    const out = top.map(f => {
+      if (f.fn !== 1 || f.wt !== 2) return f;
+      try {
+        const chunk = pbParse(f.val);
+        let chunkChanged = false;
+        const newChunk = chunk.map(cf => {
+          if (cf.fn !== 2 || cf.wt !== 2) return cf;
+          const p = patchPlayer(cf.val);
+          if (!p) return cf;
+          chunkChanged = true; changed = true;
+          return { raw: pbLenField(2, p) };
+        });
+        return chunkChanged ? { raw: pbLenField(1, pbJoin(newChunk)) } : f;
+      } catch (e) { return f; }
+    });
+    return changed ? pbJoin(out) : patchPlayer(buf);
+  } catch (e) { return null; }
+}
+
+function patchTracklistProto(bytes) {
+  const fields = pbParse(bytes);
+  const tracks = [];       // {meta, raw}
+  const audios = [];       // 原始 audioTrack 字节
+  const others = [];
+  let defaultAudio = null;
+  for (const f of fields) {
+    if (f.fn === 1 && f.wt === 2) {
+      const tf = pbParse(f.val);
+      const getStr = (fn) => {
+        const x = tf.find(y => y.fn === fn && y.wt === 2);
+        return x ? bytesToText(x.val) : '';
+      };
+      const kept = tf.filter(x => x.fn !== 7);
+      kept.push({ raw: pbVarintField(7, 1) }); // isTranslatable=true
+      tracks.push({
+        meta: { languageCode: getStr(4), kind: getStr(5), vssId: getStr(3) },
+        raw: pbLenField(1, pbJoin(kept)),
+      });
+    } else if (f.fn === 2 && f.wt === 2) {
+      audios.push(f.val);
+    } else if (f.fn === 4 && f.wt === 0) {
+      defaultAudio = f.val;
+    } else if (f.fn === 6) {
+      continue; // defaultCaptionTrackIndex 统一重写
+    } else {
+      others.push(f);
+    }
+  }
+  if (!tracks.length) return null;
+  const metas = tracks.map(t => t.meta);
+  const patchAudio = (atBytes) => {
+    const af = atBytes ? pbParse(atBytes) : [];
+    const idField = af.find(f => f.fn === 8 && f.wt === 2);
+    const idx = pickTrackIndex(metas, idField ? bytesToText(idField.val) : '');
+    const indices = [];
+    for (const f of af) {
+      if (f.fn !== 2) continue;
+      if (f.wt === 0) indices.push(f.val);
+      else if (f.wt === 2) { let pos = 0; while (pos < f.val.length) { const v = pbReadVarint(f.val, pos); indices.push(v.val); pos = v.pos; } }
+    }
+    if (!indices.includes(idx)) indices.push(idx);
+    const out = [];
+    for (const v of indices) out.push({ raw: pbVarintField(2, v) }); // captionTrackIndices
+    out.push({ raw: pbVarintField(3, idx) });                          // defaultCaptionTrackIndex
+    for (const f of af) if (![2, 3, 5, 6, 11].includes(f.fn)) out.push(f);
+    out.push({ raw: pbVarintField(5, 2) });   // visibility=ON
+    out.push({ raw: pbVarintField(6, 1) });   // hasDefaultTrack
+    out.push({ raw: pbVarintField(11, 3) });  // captionsInitialState=ON_REQUIRED
+    return { bytes: pbJoin(out), idx };
+  };
+  const outChunks = tracks.map(t => ({ raw: t.raw }));
+  let primaryIdx;
+  if (audios.length) {
+    const activePos = (defaultAudio !== null && defaultAudio >= 0 && defaultAudio < audios.length) ? defaultAudio : 0;
+    audios.forEach((at, i) => {
+      const p = patchAudio(at);
+      if (i === activePos) primaryIdx = p.idx;
+      outChunks.push({ raw: pbLenField(2, p.bytes) });
+    });
+  } else {
+    const p = patchAudio(null);
+    primaryIdx = p.idx;
+    defaultAudio = 0;
+    outChunks.push({ raw: pbLenField(2, p.bytes) });
+  }
+  for (const f of others) outChunks.push(f);
+  if (defaultAudio !== null) outChunks.push({ raw: pbVarintField(4, defaultAudio) });
+  outChunks.push({ raw: pbVarintField(6, primaryIdx) });
+  return pbJoin(outChunks);
+}
+
+// ---- Protobuf wire 基础编解码（只搬运原始字段，不认识的原样保留） ----
+function pbReadVarint(buf, pos) {
+  let val = 0, mult = 1;
+  while (pos < buf.length) {
+    const b = buf[pos++];
+    val += (b & 0x7f) * mult;
+    if ((b & 0x80) === 0) return { val, pos };
+    mult *= 128;
+    if (mult > 2 ** 56) throw new Error('varint too long');
+  }
+  throw new Error('truncated varint');
+}
+function pbEncodeVarint(num) {
+  const bytes = [];
+  let v = Math.floor(num);
+  while (v >= 128) { bytes.push((v % 128) | 0x80); v = Math.floor(v / 128); }
+  bytes.push(v);
+  return new Uint8Array(bytes);
+}
+function pbConcat(chunks) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
+}
+function pbVarintField(fn, val) { return pbConcat([pbEncodeVarint(fn * 8), pbEncodeVarint(val)]); }
+function pbLenField(fn, payload) { return pbConcat([pbEncodeVarint(fn * 8 + 2), pbEncodeVarint(payload.length), payload]); }
+function pbJoin(fields) { return pbConcat(fields.map(f => f.raw)); }
+function pbParse(buf) {
+  const fields = [];
+  let pos = 0;
+  while (pos < buf.length) {
+    const start = pos;
+    const t = pbReadVarint(buf, pos);
+    pos = t.pos;
+    const wt = t.val % 8, fn = Math.floor(t.val / 8);
+    if (fn <= 0) throw new Error('bad field');
+    let val;
+    if (wt === 0) { const v = pbReadVarint(buf, pos); val = v.val; pos = v.pos; }
+    else if (wt === 1) { if (pos + 8 > buf.length) throw new Error('trunc'); val = buf.subarray(pos, pos + 8); pos += 8; }
+    else if (wt === 2) {
+      const l = pbReadVarint(buf, pos); pos = l.pos;
+      if (pos + l.val > buf.length) throw new Error('trunc');
+      val = buf.subarray(pos, pos + l.val); pos += l.val;
+    } else if (wt === 5) { if (pos + 4 > buf.length) throw new Error('trunc'); val = buf.subarray(pos, pos + 4); pos += 4; }
+    else throw new Error('bad wire type');
+    fields.push({ fn, wt, val, raw: buf.subarray(start, pos) });
+  }
+  return fields;
 }

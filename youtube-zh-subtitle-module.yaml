@@ -1,5 +1,5 @@
 name: "油管字幕翻中文"
-description: "油管 App 里选任意原语言字幕轨，自动翻译成简体中文，时间轴不变，12秒内必出字幕不报错。v10提速：大批次单请求+Gemini整轨立即竞速，出中文更快；必出中文、失败弹通知明说；每条字幕只出一行中文、无重复行无韩文残片，开始时间对齐原字幕。填 Gemini 钥匙走大模型译得更自然准确，没生效会弹通知明说。需要开启解密（MITM）并装好证书。"
+description: "进油管视频自动开字幕并翻成简体中文，不用点选字幕：自动挂原声语言轨，逐句一行中文、时间轴对齐、不报错。v11：修大块长文重复（每条只回填自己那句、超长封顶、相邻重复只显示一次、时长封顶）；所有视频通用自动开字幕。填 Gemini 钥匙走大模型译得更自然，没生效会弹通知明说。需要开启解密（MITM）并装好证书。"
 author: "kikyou1w-lab"
 icon: "captions.bubble.fill"
 
@@ -19,18 +19,55 @@ mitm:
   hostnames:
     - "www.youtube.com"
     - "m.youtube.com"
+    - "tv.youtube.com"
+    - "youtubei.googleapis.com"
+    - "youtubei-att.googleapis.com"
 
 scriptings:
   - http_request:
+      name: "油管自动开字幕-请求"
+      match: "^https://(www|m|tv)\\.youtube\\.com/youtubei/v1/player(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216k"
+      body_required: true
+      max_size: 8388608
+      timeout: 10
+      update_interval: 60
+  - http_response:
+      name: "油管自动开字幕"
+      match: "^https://(www|m|tv)\\.youtube\\.com/youtubei/v1/player(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216k"
+      body_required: true
+      max_size: 8388608
+      timeout: 15
+      update_interval: 60
+  - http_request:
+      name: "油管自动开字幕App-请求"
+      match: "^https://youtubei(-att)?\\.googleapis\\.com/youtubei/v1/(player|get_watch)(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216k"
+      body_required: true
+      binary_body: true
+      max_size: 8388608
+      timeout: 10
+      update_interval: 60
+  - http_response:
+      name: "油管自动开字幕App"
+      match: "^https://youtubei(-att)?\\.googleapis\\.com/youtubei/v1/(player|get_watch)(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216k"
+      body_required: true
+      binary_body: true
+      max_size: 8388608
+      timeout: 15
+      update_interval: 60
+  - http_request:
       name: "油管字幕翻中文-请求"
       match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216j"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216k"
       timeout: 5
       update_interval: 60
   - http_response:
       name: "油管字幕翻中文"
       match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216j"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-zh-subtitle.js?v=20261216k"
       body_required: true
       max_size: 8388608
       timeout: 60
