@@ -1,5 +1,5 @@
 name: "油管字幕翻中文（优化版）"
-description: "保留v12字幕核心6条：自动开字幕、逐句中文、时间轴对齐。优化：脚本锁定commit不跟随main、更新改一天；吸收ChipBar顶栏排序/隐藏底栏/信息流去广告，autoCC与slimStart强制关防冲突。进油管视频自动开字幕并翻成简体中文，不用点选字幕：自动挂原声语言轨，逐句一行中文、时间轴对齐、不报错。v12：借鉴ChipBar容错/可选精简起播/缓存LRU；v11修大块长文重复（每条只回填自己那句、超长封顶、相邻重复只显示一次、时长封顶）；所有视频通用自动开字幕。填 Gemini 钥匙走大模型译得更自然，没生效会弹通知明说。需要开启解密（MITM）并装好证书。"
+description: "保留v12字幕核心6条：自动开字幕、逐句中文、时间轴对齐。优化：脚本锁定commit不跟随main、更新改一天；吸收ChipBar顶栏排序/隐藏底栏，不去广告，autoCC与slimStart强制关防冲突。进油管视频自动开字幕并翻成简体中文，不用点选字幕：自动挂原声语言轨，逐句一行中文、时间轴对齐、不报错。v12：借鉴ChipBar容错/可选精简起播/缓存LRU；v11修大块长文重复（每条只回填自己那句、超长封顶、相邻重复只显示一次、时长封顶）；所有视频通用自动开字幕。填 Gemini 钥匙走大模型译得更自然，没生效会弹通知明说。需要开启解密（MITM）并装好证书。"
 author: "kikyou1w-lab"
 icon: "captions.bubble.fill"
 
@@ -19,9 +19,9 @@ env_schema:
     default_value: "zh-CN"
 
   AD_BLOCK:
-    name: "信息流去广告/顶栏/底栏"
-    description: "默认开。填 false 关闭ChipBar增强部分，字幕不受影响。"
-    default_value: "true"
+    name: "信息流去广告（勿开）"
+    description: "默认关，老板不要去广告。保持 false，顶栏排序和隐藏底栏照常。"
+    default_value: "false"
   AUTO_CC:
     name: "ChipBar自动字幕（勿开）"
     description: "强制关，字幕由本模块核心负责，开启会冲突。"
