@@ -1,5 +1,5 @@
 name: "油管字幕翻中文（优化版）"
-description: "保留v12字幕核心6条：自动开字幕、逐句中文、时间轴对齐。优化：脚本锁定commit不跟随main、更新改一天；吸收ChipBar顶栏排序/隐藏底栏，不去广告，autoCC与slimStart强制关防冲突。进油管视频自动开字幕并翻成简体中文，不用点选字幕：自动挂原声语言轨，逐句一行中文、时间轴对齐、不报错。v12：借鉴ChipBar容错/可选精简起播/缓存LRU；v11修大块长文重复（每条只回填自己那句、超长封顶、相邻重复只显示一次、时长封顶）；所有视频通用自动开字幕。填 Gemini 钥匙走大模型译得更自然，没生效会弹通知明说。需要开启解密（MITM）并装好证书。"
+description: "保留 v11 字幕核心：自动开字幕、逐句中文、时间轴对齐。优化：字幕脚本锁定 commit 不跟随 main 漂移；吸收 ChipBar 低冲突项——顶栏排序/隐藏底栏按钮（browse/next/search/guide 响应）与 initplayback 本地回空加速起播。不吸收：ChipBar 的 player/get_watch 双改（与字幕注入冲突）、autoCC 抢轨、slimStart 删字段、Music 歌词外发翻译。需要 MITM 并装好证书；ChipBar 脚本需本地放置 youtube-chipbar.egern.js（见对比优化说明）。"
 author: "kikyou1w-lab"
 icon: "captions.bubble.fill"
 
@@ -10,34 +10,32 @@ env_schema:
   GEMINI_MODEL:
     name: "Gemini 模型（可不填）"
     description: "不填自动选现行免费模型；填了只用你填的这个模型名。"
-  SLIM_START:
-    name: "精简起播（可不填）"
-    description: "填 true 时起播请求去掉推荐/评论部分、起播更快，但推荐列表可能延迟出现；默认关。已装 ChipBar 并开精简起播就不要开这个。"
   TARGET_LANG:
     name: "目标语言"
     description: "默认简体中文 zh-CN，一般不用改。"
     default_value: "zh-CN"
 
-  AD_BLOCK:
-    name: "信息流去广告（勿开）"
-    description: "默认关，老板不要去广告。保持 false，顶栏排序和隐藏底栏照常。"
-    default_value: "false"
-  AUTO_CC:
-    name: "ChipBar自动字幕（勿开）"
-    description: "强制关，字幕由本模块核心负责，开启会冲突。"
-    default_value: "false"
-  NTY_POS:
-    name: "New to you 位置"
-    description: "second=第2位（默认）/ first=第1位 / keep=不动。"
-    default_value: "second"
-  BLOCK_UPLOAD:
-    name: "隐藏底栏+按钮"
-    description: "默认开。填 false 不隐藏。"
-    default_value: "true"
-  BLOCK_SHORTS:
-    name: "隐藏底栏Shorts"
-    description: "填 true 隐藏。"
-    default_value: "false"
+# ChipBar 低冲突参数：autoCC/slimStart 强制关，避免抢字幕轨与删字段
+compat_arguments:
+  起播加速: "IOS"
+  NewToYou位置: "second"
+  仅保留核心标签: "false"
+  置顶标签: "Recently uploaded|最新上传"
+  隐藏标签: "Watched|已观看"
+  隐藏末尾反馈按钮: "true"
+  隐藏左侧探索图标: "false"
+  本地去广告: "true"
+  隐藏上传按钮: "true"
+  隐藏选段按钮: "true"
+  隐藏Shorts按钮: "false"
+
+# 加速起播：initplayback 本地回空 200，App 改走 get_watch/player（字幕模块本就处理这两条）
+map_locals:
+  - match: '^https?://[\w-]+\.googlevideo\.com/initplayback\?(?=.*[?&]c={{{起播加速}}}(?:_MUSIC)?&)(?=.*[?&]ack=)'
+    status_code: 200
+    headers:
+      Content-Type: text/plain
+    body: ''
 
 mitm:
   hostnames:
@@ -46,12 +44,15 @@ mitm:
     - "tv.youtube.com"
     - "youtubei.googleapis.com"
     - "youtubei-att.googleapis.com"
+    # 新增：initplayback 加速起播必需；只解密 googlevideo 播放域名，不扩大到其他 Google 域名
+    - "*.googlevideo.com"
 
 scriptings:
+  # —— 字幕核心（原样保留，脚本锁定 commit 937ee1f，2026-12-16 v11）——
   - http_request:
       name: "油管自动开字幕-请求"
       match: "^https://(www|m|tv)\\.youtube\\.com/youtubei/v1/player(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/5b0fee95923d51f136d74affa727899bca18cdc9/youtube-zh-subtitle.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/937ee1f813b3d7b7e05abbb6c9138b1c7c600c01/youtube-zh-subtitle.js"
       body_required: true
       max_size: 8388608
       timeout: 10
@@ -59,7 +60,7 @@ scriptings:
   - http_response:
       name: "油管自动开字幕"
       match: "^https://(www|m|tv)\\.youtube\\.com/youtubei/v1/player(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/5b0fee95923d51f136d74affa727899bca18cdc9/youtube-zh-subtitle.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/937ee1f813b3d7b7e05abbb6c9138b1c7c600c01/youtube-zh-subtitle.js"
       body_required: true
       max_size: 8388608
       timeout: 15
@@ -67,7 +68,7 @@ scriptings:
   - http_request:
       name: "油管自动开字幕App-请求"
       match: "^https://youtubei(-att)?\\.googleapis\\.com/youtubei/v1/(player|get_watch)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/5b0fee95923d51f136d74affa727899bca18cdc9/youtube-zh-subtitle.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/937ee1f813b3d7b7e05abbb6c9138b1c7c600c01/youtube-zh-subtitle.js"
       body_required: true
       binary_body: true
       max_size: 8388608
@@ -76,7 +77,7 @@ scriptings:
   - http_response:
       name: "油管自动开字幕App"
       match: "^https://youtubei(-att)?\\.googleapis\\.com/youtubei/v1/(player|get_watch)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/5b0fee95923d51f136d74affa727899bca18cdc9/youtube-zh-subtitle.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/937ee1f813b3d7b7e05abbb6c9138b1c7c600c01/youtube-zh-subtitle.js"
       body_required: true
       binary_body: true
       max_size: 8388608
@@ -85,23 +86,25 @@ scriptings:
   - http_request:
       name: "油管字幕翻中文-请求"
       match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/5b0fee95923d51f136d74affa727899bca18cdc9/youtube-zh-subtitle.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/937ee1f813b3d7b7e05abbb6c9138b1c7c600c01/youtube-zh-subtitle.js"
       timeout: 5
       update_interval: 86400
   - http_response:
       name: "油管字幕翻中文"
       match: "^https://(www|m)\\.youtube\\.com/api/timedtext(\\?.+)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/5b0fee95923d51f136d74affa727899bca18cdc9/youtube-zh-subtitle.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/937ee1f813b3d7b7e05abbb6c9138b1c7c600c01/youtube-zh-subtitle.js"
       body_required: true
       max_size: 8388608
       timeout: 60
       update_interval: 86400
+  # —— 吸收 ChipBar 低冲突项：只改信息流类响应，不碰 player/get_watch ——
   - http_response:
-      name: "油管增强-信息流顶栏底栏"
-      match: "^https://youtubei\\.googleapis\\.com/youtubei/v1/(browse|next|search|guide|reel/reel_watch_sequence)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/d89eeb6fc9596815e1f890e959c23b253482bbb7/youtube-chipbar-egern.js"
+      name: "youtube.chipbar.feed.response"
+      match: '^https://youtubei\.googleapis\.com/youtubei/v1/(?:browse|next|search|guide|reel/reel_watch_sequence)(\?.*)?$'
+      script_url: "youtube-chipbar.egern.js"
       body_required: true
       binary_body: true
       max_size: 16777216
       timeout: 10
-      update_interval: 86400
+      env:
+        CHIPBAR_ARGUMENT: '{"ntyPos":"{{{NewToYou位置}}}","coreOnly":{{{仅保留核心标签}}},"pinKeywords":"{{{置顶标签}}}","hideKeywords":"{{{隐藏标签}}}","hideFeedback":{{{隐藏末尾反馈按钮}}},"hideCompass":{{{隐藏左侧探索图标}}},"adBlock":{{{本地去广告}}},"blockUpload":{{{隐藏上传按钮}}},"blockImmersive":{{{隐藏选段按钮}}},"blockShorts":{{{隐藏Shorts按钮}}},"autoCC":false,"slimStart":false,"debug":false}'
