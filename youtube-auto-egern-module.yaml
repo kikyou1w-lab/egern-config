@@ -1,5 +1,5 @@
 name: "油管自动增强（Qx移植试用）"
-description: "移植自 ZenmoFeiShi/Qx Youtube.snippet（2026-12-16）：去广告、自动最高画质、Shorts与首页推荐过滤、原生简体字幕。独立字幕翻译默认关（开启会把字幕发到原作者接口且与字幕模块冲突）。与字幕模块同改 player/get_watch，试用时建议先关字幕模块或调顺序对比。需要 MITM 并装好证书。ctier 302 规则未移植。"
+description: "移植自 ZenmoFeiShi/Qx Youtube.snippet（2026-12-16）：自动最高画质、Shorts与首页推荐过滤、原生简体字幕。独立字幕翻译默认关（开启会把字幕发到原作者接口且与字幕模块冲突）。与字幕模块同改 player/get_watch，试用时建议先关字幕模块或调顺序对比。需要 MITM 并装好证书。ctier 302 规则未移植。"
 author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
 icon: "play.rectangle.fill"
 
@@ -21,29 +21,6 @@ env_schema:
     description: "默认关。开启会把字幕文本发到原作者 workers.dev 接口，并与字幕模块冲突，慎开。"
     default_value: "false"
 
-# QX reject-200 广告端点 -> Egern 本地回空 200（去广告，可删本段关闭）
-map_locals:
-  - match: '^https?://[\w-]+\.googlevideo\.com/(?!(dclk_video_ads|videoplayback\?|initplayback(?:\?|$))).+[?&]oad(?:=|&|$)'
-    status_code: 200
-    headers:
-      Content-Type: text/plain
-    body: ''
-  - match: '^https?://(www|s)\.youtube\.com/(api/stats/ads|pagead|ptracking)'
-    status_code: 200
-    headers:
-      Content-Type: text/plain
-    body: ''
-  - match: '^https?://s\.youtube\.com/api/stats/qoe\?adcontext'
-    status_code: 200
-    headers:
-      Content-Type: text/plain
-    body: ''
-  - match: '^https?://youtubei\.googleapis\.com/youtubei/v1/player/ad_break(?:\?.*)?$'
-    status_code: 200
-    headers:
-      Content-Type: text/plain
-    body: ''
-
 mitm:
   hostnames:
     - "*.googlevideo.com"
@@ -56,13 +33,13 @@ scriptings:
   - http_request:
       name: "油管增强-请求头"
       match: "^https://youtubei\\.googleapis\\.com/youtubei/v1/log_event(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218b"
       timeout: 5
       update_interval: 86400
   - http_request:
       name: "油管增强-播放请求"
       match: "^https://(youtubei\\.googleapis\\.com/youtubei/v1/player|[\\w-]+\\.googlevideo\\.com/(initplayback|videoplayback))(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218b"
       body_required: true
       binary_body: true
       max_size: 8388608
@@ -71,7 +48,7 @@ scriptings:
   - http_response:
       name: "油管增强-页面响应"
       match: "^https://youtubei\\.googleapis\\.com/youtubei/v1/(navigation/resolve_url|browse|next|player|search|reel/reel_watch_sequence|guide|account/get_setting|offline/get_download_action|get_watch|config|log_event)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218b"
       body_required: true
       binary_body: true
       max_size: 16777216
@@ -80,7 +57,7 @@ scriptings:
   - http_response:
       name: "油管增强-起播响应"
       match: "^https://[\\w-]+\\.googlevideo\\.com/initplayback(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218b"
       body_required: true
       binary_body: true
       max_size: 8388608
@@ -89,7 +66,7 @@ scriptings:
   - http_response:
       name: "油管增强-字幕翻译（默认关）"
       match: "^https://((www|m)\\.)?youtube\\.com/api/timedtext\\?(.*&)?ytqx_translate=zh-Hans(&|$)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/youtube-auto-egern.js?v=20261218b"
       body_required: true
       max_size: 8388608
       timeout: 60

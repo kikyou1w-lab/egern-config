@@ -1,9 +1,9 @@
 // 油管自动增强 Egern 版（移植自 ZenmoFeiShi/Qx Youtube.snippet，2026-12-16 版）
-// 功能：去广告、自动最高画质、Shorts/首页推荐过滤、原生简体字幕与独立翻译。
+// 功能：自动最高画质、Shorts/首页推荐过滤、原生简体字幕与独立翻译。
 // 适配层把 QX 的 $request/$response/$done/$prefs/$task.fetch/$notify 转成 Egern ctx。
 // 注意：$prefs 为内存版，跨脚本调用不保证持久，initplayback 密钥协商可能受影响，需真机验。
 // 字幕独立翻译默认关（CAPTION_TRANSLATE）：开启会把字幕文本发到原作者 workers.dev 接口，
-// 且与咱字幕模块冲突。去广告等 env 可关。冲突：与字幕模块同改 player/get_watch。
+// 且与咱字幕模块冲突。冲突：与字幕模块同改 player/get_watch。
 const _store=new Map();
 function _h(h){const o={};try{if(h&&h.forEach)h.forEach((v,k)=>{o[k]=v;});}catch(e){}return o;}
 export default async function(ctx){
@@ -1270,12 +1270,8 @@ SOFTWARE.
   function transformPlayer(player, parameters) {
     transformContent(player, parameters);
     if (player.captions?.length) player.captions = ytPreferChineseCaptions(player.captions);
-    delete player.paidPromotion;
-    player.adPlacements = [];
-    player.adSlots = [];
     const speed = player.playerConfig?.granularVariableSpeedConfig;
     if (speed?.maximumPlaybackRate > 0) speed.maximumPlaybackRate = Math.max(400, speed.maximumPlaybackRate);
-    if (player.playbackTracking) delete player.playbackTracking.pageadViewthroughconversion;
     const status = player.playabilityStatus;
     if (status) {
       status.pictureInPictureRender ??= {};
@@ -3119,8 +3115,7 @@ if (!hasClientKey) {
       requestBytes = qxRequestBytes();
     try {
       let result = {};
-      if (path.endsWith("/player/ad_break")) result = {};
-      else if (path.endsWith("/log_event")) result = prepareLogEvent($request.headers, platform);
+      if (path.endsWith("/log_event")) result = prepareLogEvent($request.headers, platform);
       else if (path.endsWith("/initplayback") && requestBytes) result = preparePlayback(requestBytes, platform);
       else if (path.endsWith("/youtubei/v1/player") && readOptions().nativeDownload === true && requestBytes)
         result = qxRequestResult(prepareOfflineDownload(requestBytes));
