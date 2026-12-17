@@ -1,4 +1,10 @@
-// 油管字幕翻简体中文 — Egern 脚本 v11（请求+响应双脚本共用本文件）
+// 油管字幕翻简体中文 — Egern 脚本 v12（请求+响应双脚本共用本文件）
+// v12 借鉴 ChipBar 对比优化（不改一层中文/逐句对齐/自动翻译）：
+//  ①player/get_watch 无改动或解析失败直接放行(undefined)，不再重组原始字节/删编码头，
+//    降低起播被弄坏概率（ChipBar finish({}) 式容错）；②可选精简起播 SLIM_START=true
+//    时 get_watch 去掉 field3 推荐/评论请求（同 videoId 才去，默认关，避免与 ChipBar 重复）；
+//  ③译文缓存改 LRU 上限5000逐条淘汰、不再整表清空，缓存键带目标语言防串话；
+//  ④选轨补繁简区分：原声中文优先简中人工轨、其次繁中人工轨（ChipBar 选轨算法）。
 // v11 修大块长文（老板录屏：一条字幕塞好几句、整屏重复、停留很久）+ 所有视频自动开字幕：
 //  根源：v10 的 12000 字大批次/Gemini 整轨会把多条编号合并进一条，parseNumbered 又把
 //  无编号续行全粘到上一条，译文无长度上限、相邻重复不去重，于是整块长文重复显示。
@@ -431,10 +437,11 @@ function notifyState(ctx, hanCues, total) {
 }
 
 async function translateAll(ctx, cues, target, noCache, deadline) {
-  const cache = (globalThis.__ytZhCacheV11 ||= new Map()); // 换缓存版，旧大块译文不带过来
+  const cache = (globalThis.__ytZhCacheV12 ||= new Map()); // v12 LRU缓存，旧大块译文不带过来
+  const ck = (c) => target + '\u0000' + c;
   const uniq = [], seen = new Map();
   cues.forEach((c, i) => {
-    if (!noCache && cache.has(c)) { seen.set(i, cache.get(c)); }
+    if (!noCache && cache.has(ck(c))) { const v = cache.get(ck(c)); cache.delete(ck(c)); cache.set(ck(c), v); seen.set(i, v); }
     else if (!seen.has('u:' + c)) { seen.set('u:' + c, uniq.length); uniq.push(c); }
   });
   let uniqTr = uniq.slice();
@@ -484,10 +491,10 @@ async function translateAll(ctx, cues, target, noCache, deadline) {
         (b) => translateMachineBatch(ctx, b, target, deadline)).catch(() => null);
       if (filled) missing.forEach((idx, k) => { if (filled[k]) uniqTr[idx] = filled[k]; });
     }
-    uniq.forEach((c, i) => { if (uniqTr[i] && /[\u4e00-\u9fff]/.test(uniqTr[i])) cache.set(c, uniqTr[i]); }); // 只缓存含中文的，防韩文污染
-    if (cache.size > 5000) cache.clear();
+    uniq.forEach((c, i) => { if (uniqTr[i] && /[\u4e00-\u9fff]/.test(uniqTr[i])) cache.set(ck(c), uniqTr[i]); }); // 只缓存含中文的，防韩文污染
+    while (cache.size > 5000) cache.delete(cache.keys().next().value); // LRU逐条淘汰，不整表清空
   }
-  return cues.map((c, i) => (!noCache && cache.get(c)) || uniqTr[seen.get('u:' + c)] || c);
+  return cues.map((c, i) => (!noCache && cache.get(ck(c))) || uniqTr[seen.get('u:' + c)] || c);
 }
 
 // 跑完一批次流水线，返回与 uniq 等长的译文数组；全失败返回 null
@@ -686,19 +693,26 @@ async function handlePlayer(ctx, url) {
     let buf = null;
     try { buf = new Uint8Array(await ctx.request.arrayBuffer()); } catch (e) { return undefined; }
     if (!buf || !buf.length) return undefined;
-    const patched = patchPlayerRequest(buf, isWatch);
+    let patched = patchPlayerRequest(buf, isWatch);
+    // 可选精简起播（借鉴 ChipBar，默认关）：同 videoId 才去掉 field3 推荐/评论请求
+    if (isWatch && ctx.env && String(ctx.env.SLIM_START).toLowerCase() === 'true') {
+      const slim = stripWatchNext(patched || buf);
+      if (slim) patched = slim;
+    }
+    if (!patched) return undefined; // 无改动直接放行，不重组原始请求
     const headers = ctx.request.headers;
     try { headers.delete('content-length'); } catch (e) {}
-    return { headers, body: patched || buf };
+    return { headers, body: patched };
   }
   // 响应侧
   let buf = null;
   try { buf = new Uint8Array(await ctx.response.arrayBuffer()); } catch (e) { return undefined; }
   if (!buf || !buf.length) return undefined;
   const patched = (ctx.response.status === 200) ? patchPlayerResponse(buf, isWatch) : null;
+  if (!patched) return undefined; // 解析不出/无字幕轨原样放行，绝不弄坏起播
   const headers = ctx.response.headers;
   try { headers.delete('content-length'); headers.delete('content-encoding'); } catch (e) {}
-  return { status: ctx.response.status || 200, headers, body: patched || buf };
+  return { status: ctx.response.status || 200, headers, body: patched };
 }
 
 function looksJson(buf) {
@@ -731,7 +745,7 @@ function pickTrackIndex(tracks, audioTrackId) {
   if (spoken) {
     const sp = spoken.split('-')[0];
     if (['zh', 'cmn', 'yue'].includes(sp)) {
-      const hit = meta.find(m => !m.asr && /zh-(hans|cn|sg)$/.test(m.lang)) || meta.find(m => !m.asr && isZh(m)) || meta.find(isZh);
+      const hit = meta.find(m => !m.asr && /zh-(hans|cn|sg)$/.test(m.lang)) || meta.find(m => !m.asr && /zh-(hant|tw|hk|mo)$/.test(m.lang)) || meta.find(m => !m.asr && isZh(m)) || meta.find(isZh);
       if (hit) return hit.i;
     } else {
       const hit = meta.find(m => !m.asr && m.lang === spoken)
@@ -744,6 +758,28 @@ function pickTrackIndex(tracks, audioTrackId) {
   if (nonZh) return nonZh.i;
   const zh = meta.find(m => /zh-(hans|cn|sg)$/.test(m.lang)) || meta[0];
   return zh.i;
+}
+
+// 精简起播（借鉴 ChipBar stripWatchNextRequest）：get_watch 去 field3，须同 videoId
+function stripWatchNext(buf) {
+  try {
+    if (looksJson(buf)) return null;
+    const top = pbParse(buf);
+    const f2 = top.find(f => f.fn === 2 && f.wt === 2);
+    if (!f2 || !top.some(f => f.fn === 3 && f.wt === 2)) return null;
+    const vidOf = (bytes) => {
+      try { const inner = pbParse(bytes); const v = inner.find(f => f.fn === 2 && f.wt === 2);
+        return v && v.val.length === 11 ? bytesToText(v.val) : null; } catch (e) { return null; }
+    };
+    const vid = vidOf(f2.val);
+    if (!vid) return null;
+    // field3 内任意层出现同 videoId 才认定指向同一视频（保守：找不到就不去）
+    const needle = textToBytes(vid);
+    const contains = (hay) => { outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+      for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer; return true; } return false; };
+    const kept = top.filter(f => !(f.fn === 3 && f.wt === 2 && contains(f.val)));
+    return kept.length === top.length ? null : pbJoin(kept);
+  } catch (e) { return null; }
 }
 
 function patchPlayerRequest(buf, isWatch) {
