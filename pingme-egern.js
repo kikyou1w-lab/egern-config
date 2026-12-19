@@ -81,6 +81,7 @@ function MD5(string) {
 const PM_NAME = 'PingMe';
 const PM_STORE = 'pingme_egern_accounts_v1';
 const PM_INVITER = 'pingme_egern_inviter';
+const PM_DAILY = 'pingme_egern_daily_v1'; // 小组件读：当天累计奖励
 const PM_SECRET = '0fOiukQq7jXZV2GRi9LGlO';
 const PM_HOST = 'https://api.pingmeapp.net/app/';
 const PM_VIDEO_COUNT = 5;
@@ -182,16 +183,43 @@ async function pmBalance(ctx, id, account, store) {
   }
 }
 
+
+function pmToday() {
+  const d = new Date();
+  const z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+function pmRecordDaily(ctx, checkinCoins, videoCoins, balance) {
+  // 同一天多次跑累计，跨天重置；小组件 pingme-widget.js 读同一 key
+  const today = pmToday();
+  let daily = null;
+  try { daily = ctx.storage.getJSON(PM_DAILY); } catch (_) {}
+  if (!daily || daily.date !== today) {
+    daily = { date: today, checkin: 0, video: 0, total: 0, balance: null, updatedAt: '' };
+  }
+  daily.checkin = Number(daily.checkin || 0) + (Number(checkinCoins) || 0);
+  daily.video = Number(daily.video || 0) + (Number(videoCoins) || 0);
+  daily.total = daily.checkin + daily.video;
+  if (balance !== undefined && balance !== null && !isNaN(Number(balance))) daily.balance = Number(balance);
+  const d = new Date();
+  const z = n => String(n).padStart(2, '0');
+  daily.updatedAt = `${today} ${z(d.getHours())}:${z(d.getMinutes())}`;
+  try { ctx.storage.setJSON(PM_DAILY, daily); } catch (_) {}
+  return daily;
+}
+
 async function pmExecute(ctx, id, account, store) {
   const label = account.label || id;
   const messages = [];
   const before = await pmBalance(ctx, id, account, store);
   messages.push(`出口：${account.policy === 'direct' ? '直连' : '规则分流'}`);
   messages.push(`余额：${before.balance} Coins`);
+  let checkinCoins = 0;
   if (before.isallowcheckin) {
     try {
       const result = await pmRequest(ctx, account, 'checkIn');
-      messages.push(`签到：成功，+${pmAmount(result, before.checkinbonus)} Coins`);
+      checkinCoins = Number(pmAmount(result, before.checkinbonus)) || 0;
+      messages.push(`签到：成功，+${checkinCoins} Coins`);
     } catch (e) { messages.push(`签到：${pmError(e)}`); }
   } else messages.push(`签到：${before.notallowcheckinreason || '今日已完成'}`);
   let videoOK = 0;
@@ -220,7 +248,7 @@ async function pmExecute(ctx, id, account, store) {
   const after = await pmRequest(ctx, account, 'queryBalanceAndBonus');
   const delta = Number(after.balance) - Number(before.balance);
   messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
-  return `${label}\n${messages.join('\n')}`;
+  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
 }
 
 async function pmTask(ctx) {
@@ -228,12 +256,21 @@ async function pmTask(ctx) {
   const ids = Object.keys(store);
   if (!ids.length) { pmNotify(ctx, '需要先获取 CK', '打开 PingMe 进「我的」页，等待余额加载完成'); return; }
   const output = [];
+  let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false;
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
-    try { output.push(await pmExecute(ctx, ids[i], account, store)); }
+    try {
+      const r = await pmExecute(ctx, ids[i], account, store);
+      output.push(r.text);
+      sumCheckin += r.checkin || 0;
+      sumVideo += r.video || 0;
+      lastBalance = r.balance;
+      anyOk = true;
+    }
     catch (e) { output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n请冷启动 PingMe 并重新进入「我的」页更新 CK`); }
     if (i + 1 < ids.length) await pmSleep(3000);
   }
+  if (anyOk) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance);
   pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
 }
 
