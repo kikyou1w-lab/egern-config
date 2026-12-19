@@ -4,7 +4,7 @@
 // $task.fetch -> ctx.http.get，$prefs -> ctx.storage，$notify -> ctx.notify。
 // 差异：圈X默认 Proxy 策略在 Egern 无同名策略，改为不指定 policy 跟随规则分流，
 // 被服务端拒(100008)后切 DIRECT 直连并记住，与原脚本兜底逻辑一致。
-// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天 8:25 自动签到+5次视频。
+// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每3小时自动签到+5次视频。
 function MD5(string) {
   function RotateLeft(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
   function AddUnsigned(lX, lY) {
@@ -298,7 +298,7 @@ export default async function (ctx) {
       store[id] = { raw, headers: captured.headers, ua: captured.ua, label: pmDecode(raw.email), updatedAt: Date.now() };
       if (policy) store[id].policy = policy;
       pmSave(ctx, store);
-      pmNotify(ctx, isNew ? 'CK 已获取' : 'CK 已更新', `${store[id].label}\n账号数：${Object.keys(store).length}`);
+      if (isNew) pmNotify(ctx, 'CK 已获取', `${store[id].label}\n账号数：${Object.keys(store).length}`); // 重复更新静默，不弹通知防刷屏
     } catch (e) { pmNotify(ctx, 'CK 获取失败', pmError(e)); }
     if (bodyText) return { body: bodyText };
     return undefined;
