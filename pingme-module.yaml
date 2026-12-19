@@ -1,0 +1,35 @@
+name: "PingMe 签到+视频奖励"
+description: "移植自 ZenmoFeiShi/Qx 的 PingMe 圈X脚本（2026-12-17版）：打开 PingMe 进「我的」页自动抓 CK，每天 8:25 自动签到+刷5次视频奖励+邀请码回填，结果弹通知。需要开启解密（MITM）并装好证书。圈X默认 Proxy 策略在 Egern 无同名策略，本版默认跟随规则分流，被拒后自动切直连。"
+author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
+icon: "phone.badge.checkmark.fill"
+
+mitm:
+  hostnames:
+    - "api.pingmeapp.net"
+
+scriptings:
+  - http_request:
+      name: "PingMe抓CK"
+      match: "^https://api\\.pingmeapp\\.net/app/(queryBalanceAndBonus|getProfile|getInviteCode|queryInviteInfo)(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pingme-egern.js?v=20261219a"
+      body_required: true
+      timeout: 10
+      update_interval: 86400
+  - http_response:
+      name: "PingMe存邀请码"
+      match: "^https://api\\.pingmeapp\\.net/app/getInviteCode(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pingme-egern.js?v=20261219a"
+      body_required: true
+      timeout: 10
+      update_interval: 86400
+  - schedule:
+      name: "PingMe签到与5次视频"
+      cron: "25 8 * * *"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pingme-egern.js?v=20261219a"
+      timeout: 300
+      update_interval: 86400
+  - generic:
+      name: "PingMe签到-手动"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pingme-egern.js?v=20261219a"
+      timeout: 300
+      update_interval: 86400
