@@ -1,0 +1,30 @@
+name: "拼多多打卡"
+description: "移植自 ZenmoFeiShi/Qx 的拼多多打卡圈X脚本 v1.0.0（2026-12-19版）：打开拼多多进百亿补贴会员打卡页自动抓 CK，每天 8:18 自动打卡，抽奖日跳过不抽，结果弹通知。需要开启解密（MITM）并装好证书。"
+author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
+icon: "calendar.badge.checkmark"
+
+mitm:
+  hostnames:
+    - "m.pinduoduo.net"
+    - "api.pinduoduo.com"
+    - "mobile.yangkeduo.com"
+
+scriptings:
+  - http_request:
+      name: "拼多多抓CK"
+      match: "^https://(m\\.pinduoduo\\.net/|api\\.pinduoduo\\.com/api/|mobile\\.yangkeduo\\.com/)"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261219a"
+      body_required: false
+      timeout: 10
+      update_interval: 86400
+  - schedule:
+      name: "拼多多打卡"
+      cron: "18 8 * * *"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261219a"
+      timeout: 120
+      update_interval: 86400
+  - generic:
+      name: "拼多多打卡-手动"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261219a"
+      timeout: 120
+      update_interval: 86400
