@@ -1,0 +1,28 @@
+name: "QQ音乐 签到与金币领奖"
+description: "移植自 ZenmoFeiShi/Qx 的 QQ音乐圈X脚本 v2.0.1（2026-12-19版）：打开 QQ音乐进金币签到页自动抓 CK，每5分钟自动跑全部任务（每日签到+签到奖励、任务金币领奖、抽奖、自动续期、余额汇总），只领取已可领奖励，结果弹通知。需要开启解密（MITM）并装好证书，MITM 包含 u6.y.qq.com。"
+author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
+icon: "music.note"
+
+mitm:
+  hostnames:
+    - "u6.y.qq.com"
+
+scriptings:
+  - http_request:
+      name: "QQ音乐抓CK"
+      match: "^https://u6\\.y\\.qq\\.com/cgi-bin/musics\\.fcg\\?(?:[^&]*&)*_webcgikey=GetSignInSummary(?:_[A-Za-z0-9_]+)?(?:&|$)"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20261221a"
+      body_required: true
+      timeout: 10
+      update_interval: 86400
+  - schedule:
+      name: "QQ音乐全部任务"
+      cron: "*/5 * * * *"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20261221a"
+      timeout: 120
+      update_interval: 86400
+  - generic:
+      name: "QQ音乐全部任务-手动"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20261221a"
+      timeout: 120
+      update_interval: 86400
