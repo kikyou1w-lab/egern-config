@@ -267,7 +267,12 @@ async function pmTask(ctx) {
       lastBalance = r.balance;
       anyOk = true;
     }
-    catch (e) { output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n请冷启动 PingMe 并重新进入「我的」页更新 CK`); }
+    catch (e) {
+      // 上游 1.0.1：网络失败（无业务 retcode）只报网络失败，不误提示更新 CK；
+      // 只有服务端业务错误才提示重新抓 CK。
+      if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n请冷启动 PingMe 并重新进入「我的」页更新 CK`);
+      else output.push(`${account.label || ids[i]}\n网络失败：${pmError(e)}`);
+    }
     if (i + 1 < ids.length) await pmSleep(3000);
   }
   if (anyOk) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance);
