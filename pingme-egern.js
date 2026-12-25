@@ -4,7 +4,7 @@
 // $task.fetch -> ctx.http.get，$prefs -> ctx.storage，$notify -> ctx.notify。
 // 差异：圈X默认 Proxy 策略在 Egern 无同名策略，改为不指定 policy 跟随规则分流，
 // 被服务端拒(100008)后切 DIRECT 直连并记住，与原脚本兜底逻辑一致。
-// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机3次签到+5次视频（时间每天真随机生成、不重样）。
+// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机3次签到+5次视频（时间每天真随机生成、不重样）。CK自动刷新：首次抓一次，之后任意接口请求静默更新，过期自动调getProfile刷新并重试，失败才提示重抓。
 function MD5(string) {
   function RotateLeft(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
   function AddUnsigned(lX, lY) {
@@ -196,6 +196,47 @@ async function pmBalance(ctx, id, account, store) {
 }
 
 
+
+// ---- CK 自动刷新（2026-12-25 老板要求）----
+// 上游无专用刷新接口、CK 里也没有 refresh_token：CK 是账号参数(callpin/uniquedeviceid/email等)，
+// 签名每次现算。自动刷新三件套：
+// ① 抓取范围扩到全部 /app/ 接口，App 任意请求都静默更新已存 CK，不必专门进「我的」页重抓；
+// ② 每次任务先调 getProfile 保活会话，响应里若带新的 token/callpin 等字段自动合并存回；
+// ③ 任务遇过期/登录失效错误，自动刷新一次并重试，刷新也失败才通知老板重新抓。
+function pmIsAuthError(e) {
+  if (!e || e.code === undefined || e.code === 100008) return false;
+  if (e.code === 401 || e.code === 403) return true;
+  return /过期|失效|登录|未登录|token|auth|session|unauthorized|invalid.*(pin|token|session)/i.test(pmError(e));
+}
+function pmMergeRefreshFields(account, result) {
+  let changed = false;
+  const scan = obj => {
+    if (!obj || typeof obj !== 'object') return;
+    Object.keys(obj).forEach(k => {
+      const v = obj[k];
+      if (typeof v === 'string' && v && /^(token|accessToken|refreshToken|callpin|sessionId|authToken)$/i.test(k)) {
+        if (account.raw[k] !== v) { account.raw[k] = v; changed = true; }
+      } else if (v && typeof v === 'object' && !Array.isArray(v)) scan(v);
+    });
+  };
+  scan(result);
+  return changed;
+}
+async function pmRefreshCK(ctx, id, account, store) {
+  try {
+    const result = await pmRequest(ctx, account, 'getProfile');
+    pmMergeRefreshFields(account, result);
+    account.updatedAt = Date.now();
+    store[id] = account;
+    pmSave(ctx, store);
+    console.log('[pingme] CK 自动刷新成功：' + (account.label || id));
+    return true;
+  } catch (e) {
+    console.log('[pingme] CK 自动刷新失败：' + pmError(e));
+    return false;
+  }
+}
+
 function pmToday() {
   const d = new Date();
   const z = n => String(n).padStart(2, '0');
@@ -314,7 +355,15 @@ async function pmTask(ctx, shouldNotify = true) {
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
     try {
-      const r = await pmExecute(ctx, ids[i], account, store);
+      await pmRefreshCK(ctx, ids[i], account, store); // 先保活刷新，失败不拦，交给下面报错判断
+      let r;
+      try { r = await pmExecute(ctx, ids[i], account, store); }
+      catch (e) {
+        if (!pmIsAuthError(e)) throw e;
+        console.log('[pingme] CK 疑似过期，自动刷新后重试一次');
+        if (!(await pmRefreshCK(ctx, ids[i], account, store))) throw e;
+        r = await pmExecute(ctx, ids[i], account, store);
+      }
       output.push(r.text);
       sumCheckin += r.checkin || 0;
       sumVideo += r.video || 0;
@@ -324,7 +373,7 @@ async function pmTask(ctx, shouldNotify = true) {
     catch (e) {
       // 上游 1.0.1：网络失败（无业务 retcode）只报网络失败，不误提示更新 CK；
       // 只有服务端业务错误才提示重新抓 CK。
-      if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n请冷启动 PingMe 并重新进入「我的」页更新 CK`);
+      if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n自动刷新也失败，请冷启动 PingMe 并重新进入「我的」页更新 CK`);
       else output.push(`${account.label || ids[i]}\n网络失败：${pmError(e)}`);
     }
     if (i + 1 < ids.length) await pmSleep(2000 + Math.floor(Math.random() * 4000));
@@ -363,6 +412,16 @@ export default async function (ctx) {
     try {
       text = await ctx.response.text();
       const obj = JSON.parse(text || '{}');
+      // 响应里带新 token/callpin 等字段时自动合并进已存 CK（自动刷新）
+      try {
+        const store = pmLoad(ctx);
+        const ids = Object.keys(store);
+        const res = obj && obj.result;
+        let target = null;
+        if (res && (res.email || res.callpin)) target = ids.find(id => store[id].raw && ((res.email && pmDecode(store[id].raw.email) === res.email) || (res.callpin && store[id].raw.callpin === res.callpin)));
+        if (!target && ids.length === 1) target = ids[0];
+        if (target && pmMergeRefreshFields(store[target], res)) { store[target].updatedAt = Date.now(); pmSave(ctx, store); console.log('[pingme] CK 已从响应自动刷新'); }
+      } catch (_) {}
       const code = obj && obj.result && obj.result.inviteCode;
       if (code && ctx.storage.get(PM_INVITER) !== code) {
         ctx.storage.set(PM_INVITER, String(code));
@@ -386,7 +445,20 @@ export default async function (ctx) {
         try { bodyText = await ctx.request.text(); } catch (_) { bodyText = ''; }
         if (bodyText) raw = pmParse(bodyText);
       }
-      if (!raw.callpin || !raw.uniquedeviceid || !raw.email) throw new Error('缺少账号、设备或邮箱参数');
+      if (!raw.callpin || !raw.uniquedeviceid || !raw.email) {
+        // 抓取范围已扩到全部接口：参数不全的请求静默忽略；带 callpin 的把新字段合并进已存账号（自动刷新）
+        if (raw.callpin) {
+          const store0 = pmLoad(ctx);
+          const hit = Object.keys(store0).find(id => store0[id].raw && store0[id].raw.callpin === raw.callpin);
+          if (hit) {
+            Object.keys(raw).forEach(k => { if (k !== 'sign' && k !== 'signDate' && raw[k]) store0[hit].raw[k] = raw[k]; });
+            store0[hit].updatedAt = Date.now();
+            pmSave(ctx, store0);
+          }
+        }
+        if (bodyText) return { body: bodyText };
+        return undefined;
+      }
       const captured = pmCaptureHeaders(ctx.request);
       const store = pmLoad(ctx);
       const id = pmAccountId(raw);
