@@ -4,7 +4,7 @@
 // $task.fetch -> ctx.http.get，$prefs -> ctx.storage，$notify -> ctx.notify。
 // 差异：圈X默认 Proxy 策略在 Egern 无同名策略，改为不指定 policy 跟随规则分流，
 // 被服务端拒(100008)后切 DIRECT 直连并记住，与原脚本兜底逻辑一致。
-// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每3小时自动签到+5次视频。
+// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机10次签到+5次视频（时间每天真随机生成、不重样）。
 function MD5(string) {
   function RotateLeft(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
   function AddUnsigned(lX, lY) {
@@ -85,7 +85,6 @@ const PM_DAILY = 'pingme_egern_daily_v1'; // 小组件读：当天累计奖励
 const PM_SECRET = '0fOiukQq7jXZV2GRi9LGlO';
 const PM_HOST = 'https://api.pingmeapp.net/app/';
 const PM_VIDEO_COUNT = 5;
-const PM_VIDEO_GAP = 30000;
 
 function pmDecode(value) {
   try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); }
@@ -237,7 +236,7 @@ async function pmExecute(ctx, id, account, store) {
       messages.push(`视频 ${i}/5：${pmError(e)}`);
       break;
     }
-    if (i < PM_VIDEO_COUNT) await pmSleep(PM_VIDEO_GAP);
+    if (i < PM_VIDEO_COUNT) await pmSleep(18000 + Math.floor(Math.random() * 29000)); // 视频间隔18~47秒随机
   }
   messages.push(`视频合计：成功 ${videoOK}/5，+${videoCoins.toFixed(4)} Coins`);
   const code = ctx.storage.get(PM_INVITER) || '';
@@ -249,6 +248,48 @@ async function pmExecute(ctx, id, account, store) {
   const delta = Number(after.balance) - Number(before.balance);
   messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
   return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
+}
+
+// 随机签到（2026-12-25 老板要求：每天10次、随机时间、每天不重样）：
+// 每天第一次触发时生成当天10个随机时间点存本地（真随机，每天都不一样），
+// cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
+// 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
+const PM_PLAN = 'pingme_egern_random_plan_v1';
+function pmRandomGatePlan(now) {
+  const z = n => String(n).padStart(2, '0');
+  const date = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+  const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+  let start = 380; // 窗口开始（分钟）
+  const end = 1415; // 窗口结束（分钟）
+  if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开10次
+  const seg = (end - start) / 10;
+  const times = [];
+  for (let i = 0; i < 10; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
+  return { date, times, done: times.map(() => false) };
+}
+async function pmRandomGate(ctx) {
+  try {
+    const now = new Date();
+    const z = n => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+    let plan = null;
+    try { plan = ctx.storage.getJSON(PM_PLAN); } catch (_) {}
+    if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 10) {
+      plan = pmRandomGatePlan(now);
+      ctx.storage.setJSON(PM_PLAN, plan);
+      console.log('[pingme] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
+    }
+    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    const idx = plan.done.findIndex(d => !d);
+    if (idx < 0 || plan.times[idx] > nowMin) return false; // 没到点，静默退出
+    plan.done[idx] = true; // 先记账防重复触发，再随机等一会儿
+    ctx.storage.setJSON(PM_PLAN, plan);
+    await pmSleep(15000 + Math.floor(Math.random() * 360000));
+    return true;
+  } catch (e) {
+    console.log('[pingme] 随机门异常，直接执行：' + pmError(e));
+    return true; // 随机门出问题也不能漏签到
+  }
 }
 
 async function pmTask(ctx) {
@@ -273,7 +314,7 @@ async function pmTask(ctx) {
       if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n请冷启动 PingMe 并重新进入「我的」页更新 CK`);
       else output.push(`${account.label || ids[i]}\n网络失败：${pmError(e)}`);
     }
-    if (i + 1 < ids.length) await pmSleep(3000);
+    if (i + 1 < ids.length) await pmSleep(2000 + Math.floor(Math.random() * 4000));
   }
   if (anyOk) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance);
   pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
@@ -346,7 +387,10 @@ export default async function (ctx) {
     return undefined;
   }
   // 定时 / 手动脚本：签到 + 视频奖励
-  try { await pmTask(ctx); }
+  try {
+    if (ctx.cron && !(await pmRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
+    await pmTask(ctx);
+  }
   catch (e) { pmNotify(ctx, '任务异常', pmError(e)); }
   return undefined;
 }
