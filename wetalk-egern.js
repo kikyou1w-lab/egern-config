@@ -84,7 +84,6 @@ const WT_INVITER = 'wetalk_egern_inviter';
 const WT_SECRET = '0fOiukQq7jXZV2GRi9LGlO';
 const WT_HOST = 'https://api.wetalkapp.com/app/';
 const WT_VIDEO_COUNT = 5;
-const WT_VIDEO_GAP = 30000;
 
 function wtDecode(value) {
   try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); }
@@ -213,7 +212,7 @@ async function wtExecute(ctx, id, account, store) {
       messages.push(`视频 ${i}/5：${wtError(e)}`);
       break;
     }
-    if (i < WT_VIDEO_COUNT) await wtSleep(WT_VIDEO_GAP);
+    if (i < WT_VIDEO_COUNT) await wtSleep(18000 + Math.floor(Math.random() * 29000)); // 视频间隔18~47秒随机
   }
   messages.push(`视频合计：成功 ${videoOK}/5，+${videoCoins.toFixed(4)} Coins`);
   const code = ctx.storage.get(WT_INVITER) || '';
@@ -225,6 +224,48 @@ async function wtExecute(ctx, id, account, store) {
   const delta = Number(after.balance) - Number(before.balance);
   messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
   return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
+}
+
+// 随机签到（2026-12-25 老板要求：每天10次、随机时间、每天不重样）：
+// 每天第一次触发时生成当天10个随机时间点存本地（真随机，每天都不一样），
+// cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
+// 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
+const WT_PLAN = 'wetalk_egern_random_plan_v1';
+function wtRandomGatePlan(now) {
+  const z = n => String(n).padStart(2, '0');
+  const date = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+  const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+  let start = 407; // 窗口开始（分钟）
+  const end = 1422; // 窗口结束（分钟）
+  if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开10次
+  const seg = (end - start) / 10;
+  const times = [];
+  for (let i = 0; i < 10; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
+  return { date, times, done: times.map(() => false) };
+}
+async function wtRandomGate(ctx) {
+  try {
+    const now = new Date();
+    const z = n => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+    let plan = null;
+    try { plan = ctx.storage.getJSON(WT_PLAN); } catch (_) {}
+    if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 10) {
+      plan = wtRandomGatePlan(now);
+      ctx.storage.setJSON(WT_PLAN, plan);
+      console.log('[wetalk] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
+    }
+    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    const idx = plan.done.findIndex(d => !d);
+    if (idx < 0 || plan.times[idx] > nowMin) return false; // 没到点，静默退出
+    plan.done[idx] = true; // 先记账防重复触发，再随机等一会儿
+    ctx.storage.setJSON(WT_PLAN, plan);
+    await wtSleep(25000 + Math.floor(Math.random() * 460000));
+    return true;
+  } catch (e) {
+    console.log('[wetalk] 随机门异常，直接执行：' + wtError(e));
+    return true; // 随机门出问题也不能漏签到
+  }
 }
 
 async function wtTask(ctx) {
@@ -239,7 +280,7 @@ async function wtTask(ctx) {
       output.push(r.text);
     }
     catch (e) { output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n请冷启动 WeTalk 并重新进入「我的」页更新 CK`); }
-    if (i + 1 < ids.length) await wtSleep(3000);
+    if (i + 1 < ids.length) await wtSleep(2000 + Math.floor(Math.random() * 4000));
   }
   wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
 }
@@ -311,7 +352,10 @@ export default async function (ctx) {
     return undefined;
   }
   // 定时 / 手动脚本：签到 + 视频奖励
-  try { await wtTask(ctx); }
+  try {
+    if (ctx.cron && !(await wtRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
+    await wtTask(ctx);
+  }
   catch (e) { wtNotify(ctx, '任务异常', wtError(e)); }
   return undefined;
 }

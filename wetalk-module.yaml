@@ -1,5 +1,5 @@
 name: "WeTalk 签到与视频奖励"
-description: "移植自 ZenmoFeiShi/Qx 的 WeTalk 圈X脚本 v1.0.1（2026-12-22版）：打开 WeTalk 进「我的」页自动抓 CK，每天8:55自动签到+刷5次视频奖励+邀请码回填，结果弹通知。CK通知只首次弹、重复静默。需要开启解密（MITM）并装好证书。默认跟随规则分流，被拒后自动切直连。"
+description: "移植自 ZenmoFeiShi/Qx 的 WeTalk 圈X脚本 v1.0.1（2026-12-22版）：打开 WeTalk 进「我的」页自动抓 CK，每天随机10次签到+刷5次视频奖励+邀请码回填（时间每天真随机生成、不重样，cron只负责醒来核对到点没），结果弹通知。CK通知只首次弹、重复静默。需要开启解密（MITM）并装好证书。默认跟随规则分流，被拒后自动切直连。"
 author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
 icon: "phone.badge.checkmark.fill"
 
@@ -11,25 +11,25 @@ scriptings:
   - http_request:
       name: "WeTalk抓CK"
       match: "^https://api\\.wetalkapp\\.com/app/(queryBalanceAndBonus|getProfile|getInviteCode|queryInviteInfo)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261222a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261225a"
       body_required: true
       timeout: 10
       update_interval: 86400
   - http_response:
       name: "WeTalk存邀请码"
       match: "^https://api\\.wetalkapp\\.com/app/getInviteCode(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261222a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261225a"
       body_required: true
       timeout: 10
       update_interval: 86400
   - schedule:
       name: "WeTalk签到与5次视频"
-      cron: "55 8 * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261222a"
-      timeout: 300
+      cron: "6,16,27,37,48,57 * * * *"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261225a"
+      timeout: 1200
       update_interval: 86400
   - generic:
       name: "WeTalk签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261222a"
-      timeout: 300
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261225a"
+      timeout: 600
       update_interval: 86400
