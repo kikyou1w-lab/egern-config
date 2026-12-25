@@ -4,7 +4,7 @@
 // $task.fetch -> ctx.http.get，$prefs -> ctx.storage，$notify -> ctx.notify。
 // 差异：圈X默认 Proxy 策略在 Egern 无同名策略，改为不指定 policy 跟随规则分流，
 // 被服务端拒(100008)后切 DIRECT 直连并记住，与原脚本兜底逻辑一致。
-// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机10次签到+5次视频（时间每天真随机生成、不重样）。
+// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机3次签到+5次视频（时间每天真随机生成、不重样）。
 function MD5(string) {
   function RotateLeft(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
   function AddUnsigned(lX, lY) {
@@ -131,6 +131,19 @@ function pmError(err) {
 function pmNotify(ctx, title, body) {
   try { ctx.notify({ title: PM_NAME + ' ' + title, body: body || '', sound: true, duration: 8 }); } catch (_) {}
 }
+// 定时任务通知每天只弹一次（2026-12-25 老板要求）：当天第一次实际运行弹，后面静默，第二天重置。
+// 手动运行不走此门、照常弹；抓 CK / 存邀请码通知不受影响。
+const PM_NOTIFY_DATE = 'pingme_egern_notify_date_v1';
+function pmClaimDailyNotify(ctx) {
+  try {
+    const now = new Date();
+    const z = n => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+    if (ctx.storage.get(PM_NOTIFY_DATE) === today) return false;
+    ctx.storage.set(PM_NOTIFY_DATE, today);
+    return true;
+  } catch (_) { return true; } // 存储异常时宁可弹，别漏重要结果
+}
 function pmLoad(ctx) {
   try { return ctx.storage.getJSON(PM_STORE) || {}; } catch (_) { return {}; }
 }
@@ -250,8 +263,8 @@ async function pmExecute(ctx, id, account, store) {
   return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
 }
 
-// 随机签到（2026-12-25 老板要求：每天10次、随机时间、每天不重样）：
-// 每天第一次触发时生成当天10个随机时间点存本地（真随机，每天都不一样），
+// 随机签到（2026-12-25 老板要求：每天3次、随机时间、每天不重样）：
+// 每天第一次触发时生成当天3个随机时间点存本地（真随机，每天都不一样），
 // cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
 // 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
 const PM_PLAN = 'pingme_egern_random_plan_v1';
@@ -261,10 +274,10 @@ function pmRandomGatePlan(now) {
   const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
   let start = 380; // 窗口开始（分钟）
   const end = 1415; // 窗口结束（分钟）
-  if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开10次
-  const seg = (end - start) / 10;
+  if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开3次
+  const seg = (end - start) / 3;
   const times = [];
-  for (let i = 0; i < 10; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
+  for (let i = 0; i < 3; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
   return { date, times, done: times.map(() => false) };
 }
 async function pmRandomGate(ctx) {
@@ -274,7 +287,7 @@ async function pmRandomGate(ctx) {
     const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
     let plan = null;
     try { plan = ctx.storage.getJSON(PM_PLAN); } catch (_) {}
-    if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 10) {
+    if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 3) {
       plan = pmRandomGatePlan(now);
       ctx.storage.setJSON(PM_PLAN, plan);
       console.log('[pingme] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
@@ -292,10 +305,10 @@ async function pmRandomGate(ctx) {
   }
 }
 
-async function pmTask(ctx) {
+async function pmTask(ctx, shouldNotify = true) {
   const store = pmLoad(ctx);
   const ids = Object.keys(store);
-  if (!ids.length) { pmNotify(ctx, '需要先获取 CK', '打开 PingMe 进「我的」页，等待余额加载完成'); return; }
+  if (!ids.length) { if (shouldNotify) pmNotify(ctx, '需要先获取 CK', '打开 PingMe 进「我的」页，等待余额加载完成'); return; }
   const output = [];
   let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false;
   for (let i = 0; i < ids.length; i++) {
@@ -317,7 +330,8 @@ async function pmTask(ctx) {
     if (i + 1 < ids.length) await pmSleep(2000 + Math.floor(Math.random() * 4000));
   }
   if (anyOk) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance);
-  pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  if (shouldNotify) pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  else console.log('[pingme] 今日已弹过通知，本次静默完成');
 }
 
 function pmCaptureHeaders(request) {
@@ -387,10 +401,14 @@ export default async function (ctx) {
     return undefined;
   }
   // 定时 / 手动脚本：签到 + 视频奖励
+  let shouldNotify = true; // 手动照常弹
   try {
-    if (ctx.cron && !(await pmRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
-    await pmTask(ctx);
+    if (ctx.cron) {
+      if (!(await pmRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
+      shouldNotify = pmClaimDailyNotify(ctx); // 每天3次只弹第一次
+    }
+    await pmTask(ctx, shouldNotify);
   }
-  catch (e) { pmNotify(ctx, '任务异常', pmError(e)); }
+  catch (e) { if (shouldNotify) pmNotify(ctx, '任务异常', pmError(e)); else console.log('[pingme] 任务异常（今日已弹过，静默）：' + pmError(e)); }
   return undefined;
 }
