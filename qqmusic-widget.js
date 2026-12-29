@@ -4,6 +4,9 @@ export default async function (ctx) {
   const KEY = 'qqmusic_egern_daily_v1';
   const refreshAfter = new Date(Date.now() + 3600 * 1000).toISOString();
   let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {}
+  let ck = null; try { ck = ctx.storage.getJSON('qqmusic_qx_data'); } catch (_) {}
+  if (!ck) { try { ck = ctx.storage.get('qqmusic_qx_data'); } catch (_) {} }
+  const hasCK = !!(ck && (typeof ck === 'string' ? ck.length > 2 : Object.keys(ck).length));
   const t = new Date(); const z = n => String(n).padStart(2, '0');
   const today = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}`;
   const isToday = d && d.date === today;
@@ -26,7 +29,7 @@ export default async function (ctx) {
     textColor: '#1C1C1E', maxLines: 1, minScale: 0.8 });
   let body;
   if (!d) {
-    body = [big('今日获得', '未签到', '#FF9500'), line('请先抓CK'), line('签到时间 ' + signTime)];
+    body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('签到时间 ' + signTime)];
   } else if (isToday) {
     body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', '#31C27C'),
       line(d.status || '已签到'), line((d.extra ? d.extra + ' · ' : '') + signTime + ' 签到')];
