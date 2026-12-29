@@ -285,11 +285,13 @@ async function wtExecute(ctx, id, account, store) {
 // cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
 // 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
 const WT_PLAN = 'wetalk_egern_random_plan_v1';
-function wtRandomGatePlan(now) {
+function wtRandomGatePlan(now, ctx) {
   const z = n => String(n).padStart(2, '0');
   const date = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
   const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-  let start = 407; // 窗口开始（分钟）
+  let start = 407; // 窗口开始（分钟），可由模块参数签到小时/分钟改
+  try { const h=parseInt(ctx&&ctx.env&&ctx.env['签到小时'],10), m=parseInt(ctx&&ctx.env&&ctx.env['签到分钟'],10);
+    if (h>=0&&h<=23&&m>=0&&m<=59) start=h*60+m; } catch(_){}
   const end = 1422; // 窗口结束（分钟）
   if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开3次
   const seg = (end - start) / 3;
@@ -305,7 +307,7 @@ async function wtRandomGate(ctx) {
     let plan = null;
     try { plan = ctx.storage.getJSON(WT_PLAN); } catch (_) {}
     if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 3) {
-      plan = wtRandomGatePlan(now);
+      plan = wtRandomGatePlan(now, ctx);
       ctx.storage.setJSON(WT_PLAN, plan);
       console.log('[wetalk] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
     }
@@ -320,6 +322,22 @@ async function wtRandomGate(ctx) {
     console.log('[wetalk] 随机门异常，直接执行：' + wtError(e));
     return true; // 随机门出问题也不能漏签到
   }
+}
+
+
+// 小组件数据：当天累计奖励写入 storage，wetalk-widget.js 读同一 key
+const WT_DAILY = 'wetalk_egern_daily_v1';
+function wtSaveDaily(ctx, checkinCoins, videoCoins, balance) {
+  const t = new Date(); const z = n => String(n).padStart(2,'0');
+  const today = `${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
+  let daily = null; try { daily = ctx.storage.getJSON(WT_DAILY); } catch(_){}
+  if (!daily || daily.date !== today) daily = { date: today, checkin:0, video:0, total:0, balance:null, updatedAt:'' };
+  daily.checkin = Number(daily.checkin||0) + (Number(checkinCoins)||0);
+  daily.video = Number(daily.video||0) + (Number(videoCoins)||0);
+  daily.total = daily.checkin + daily.video;
+  if (balance !== undefined && balance !== null && !isNaN(Number(balance))) daily.balance = Number(balance);
+  daily.updatedAt = `${today} ${z(t.getHours())}:${z(t.getMinutes())}`;
+  try { ctx.storage.setJSON(WT_DAILY, daily); } catch(_){}
 }
 
 async function wtTask(ctx, shouldNotify = true) {
@@ -339,6 +357,7 @@ async function wtTask(ctx, shouldNotify = true) {
         if (!(await wtRefreshCK(ctx, ids[i], account, store))) throw e;
         r = await wtExecute(ctx, ids[i], account, store);
       }
+      wtSaveDaily(ctx, r.checkin, r.video, r.balance);
       output.push(r.text);
     }
     catch (e) { output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n自动刷新也失败，请冷启动 WeTalk 并重新进入「我的」页更新 CK`); }

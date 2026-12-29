@@ -543,6 +543,24 @@ async function coinBalance(data) {
     return balance;
 }
 
+
+// 签到时间参数（模块环境变量签到小时/分钟，默认 0:00 不限制）+ 小组件数据
+function qqSignTime(){let h=0,m=0;try{const eh=parseInt(CTX&&CTX.env&&CTX.env['签到小时'],10),em=parseInt(CTX&&CTX.env&&CTX.env['签到分钟'],10);if(eh>=0&&eh<=23)h=eh;if(em>=0&&em<=59)m=em;}catch(e){}return{h,m};}
+function qqSaveDaily(stats){
+  try{const t=new Date();const z=n=>String(n).padStart(2,'0');
+  const today=`${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;const st=qqSignTime();
+  let prev=null;try{prev=CTX.storage.getJSON('qqmusic_egern_daily_v1');}catch(e){}
+  const sameDay=prev&&prev.date===today;
+  const coins=(sameDay?Number(prev.coins||0):0)+Number(stats.coins||0);
+  const gifts=[...(sameDay&&Array.isArray(prev.gifts)?prev.gifts:[]),...(stats.gifts||[])].slice(-6);
+  CTX.storage.setJSON('qqmusic_egern_daily_v1',{date:today,
+    gain:'+'+coins+' 金币'+(gifts.length?' · '+gifts.join('、'):''),
+    status:stats.daily&&stats.daily.length?stats.daily.join('；'):'今日任务已跑',
+    extra:(stats.balance!==null&&stats.balance!==undefined?'余额 '+stats.balance:''),
+    coins:coins,gifts:gifts,signTime:z(st.h)+':'+z(st.m),
+    updatedAt:`${today} ${z(t.getHours())}:${z(t.getMinutes())}`});}catch(e){}
+}
+
 function summarize(stats) {
     const counts = {ready:0,pending:0,inactive:0,done:0,video:0,timer:0,excluded:0,tier:0};
     const tiers = new Map();
@@ -578,7 +596,7 @@ function summarize(stats) {
     parts.push(...stats.daily);
     if (stats.later) parts.push(stats.later);
     if (stats.issues.length) parts.push('异常 ' + stats.issues.length + ' 项：' + stats.issues.slice(0,3).join('；'));
-    qlog('汇总',parts.join(' ｜ '));
+    qlog('汇总',parts.join(' ｜ ')); qqSaveDaily(stats);
     if (stats.first || stats.paid.size || stats.draws || stats.daily.length || stats.issues.length || stats.unknown.size || stats.reconciled || stats.later) {
         notify3('QQ音乐 · ' + VERSION, parts[0], parts.slice(1).join('\n'));
     }
@@ -728,6 +746,8 @@ export default async function (ctx) {
         if (bodyText) return { body: bodyText };
         return undefined;
     }
+    if (ctx.cron) { const st=qqSignTime(); const n=new Date();
+      if (n.getHours()*60+n.getMinutes() < st.h*60+st.m) return undefined; }
     try { await run(); }
     catch (e) { qlog('异常', errText(e)); notify3('QQ音乐 · ' + VERSION, '本轮中止', errText(e)); }
     return undefined;

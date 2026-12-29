@@ -1,7 +1,21 @@
 name: "拼多多打卡"
 description: "移植自 ZenmoFeiShi/Qx 的拼多多打卡圈X脚本 v1.0.0（2026-12-19版）：打开拼多多进百亿补贴会员打卡页自动抓 CK，每天 8:18 自动打卡，抽奖日跳过不抽，结果弹通知。需要开启解密（MITM）并装好证书。"
 author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
-icon: "calendar.badge.checkmark"
+icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/00/d3/aa/00d3aa9c-1fea-f0e3-ed78-35281d186f82/AppIcon-0-0-1x_U007emarketing-0-8-0-0-85-220.png/512x512bb.jpg"
+compat_arguments:
+  签到小时: 8
+  签到分钟: 18
+compat_arguments_desc: "签到小时：每天几点签到，填 0-23 的数字，默认 8；签到分钟：每天几分签到，填 0-59 的数字，默认 18（即 08:18）。在模块设置的环境变量里填同名键即可改时间，不填用默认值。"
+env_schema:
+  签到小时:
+    name: 签到小时
+    description: "每天几点签到，填 0-23 的数字，默认 8"
+    default_value: "8"
+  签到分钟:
+    name: 签到分钟
+    description: "每天几分签到，填 0-59 的数字，默认 18（即 08:18）"
+    default_value: "18"
+
 
 mitm:
   hostnames:
@@ -13,18 +27,26 @@ scriptings:
   - http_request:
       name: "拼多多抓CK"
       match: "^https://(m\\.pinduoduo\\.net/|api\\.pinduoduo\\.com/api/|mobile\\.yangkeduo\\.com/)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261219a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261229b"
       body_required: false
       timeout: 10
       update_interval: 86400
   - schedule:
       name: "拼多多打卡"
-      cron: "18 8 * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261219a"
+      cron: "* * * * *"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261229b"
       timeout: 120
       update_interval: 86400
   - generic:
       name: "拼多多打卡-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261219a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261229b"
       timeout: 120
       update_interval: 86400
+  - generic:
+      name: "拼多多今日打卡"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-widget.js?v=20261229b"
+      timeout: 20
+      update_interval: 86400
+
+widgets:
+  - name: "拼多多今日打卡"

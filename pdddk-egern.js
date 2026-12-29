@@ -244,6 +244,24 @@ function pddSummary(info) {
     return parts.join("\n");
 }
 
+
+// 签到时间参数（模块环境变量签到小时/分钟，默认 8:18）+ 小组件数据
+function pddSignTime() {
+  let h=8,m=18;
+  try { const eh=parseInt(CTX&&CTX.env&&CTX.env['签到小时'],10), em=parseInt(CTX&&CTX.env&&CTX.env['签到分钟'],10);
+    if (eh>=0&&eh<=23) h=eh; if (em>=0&&em<=59) m=em; } catch(_){}
+  return {h,m};
+}
+function pddSaveDaily(gain, status, extra) {
+  try {
+    const t=new Date(); const z=n=>String(n).padStart(2,'0');
+    const today=`${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
+    const st=pddSignTime();
+    CTX.storage.setJSON('pdddk_egern_daily_v1',{date:today,gain:gain||'',status:status||'',extra:extra||'',
+      signTime:z(st.h)+':'+z(st.m),updatedAt:`${today} ${z(t.getHours())}:${z(t.getMinutes())}`});
+  } catch(_){}
+}
+
 async function pddCron() {
     const st = pddLoad();
     if (!st.token && !st.uid) {
@@ -280,14 +298,14 @@ async function pddCron() {
     pddLog("状态=" + before.state + "，btn=" + before.btn + "，今日status=" + before.status + "，积分=" + before.point + "，连续=" + before.days);
 
     if (before.state === "signed") {
-        pddNotify("今日已打卡", pddSummary(before) || "明日可继续打卡");
+        pddNotify("今日已打卡", pddSummary(before) || "明日可继续打卡"); pddSaveDaily("今日已打卡", "已打卡", pddSummary(before).replace(/\n/g," · "));
         st.lastRunDate = pddToday();
         st.lastResult = "signed";
         pddSave(st);
         return;
     }
     if (before.state === "draw") {
-        pddNotify("今日为打卡抽奖日", "已跳过，不自动抽奖" + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
+        pddSaveDaily("抽奖日已跳过", "抽奖日", pddSummary(before).replace(/\n/g," · ")); pddNotify("今日为打卡抽奖日", "已跳过，不自动抽奖" + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
         st.lastRunDate = pddToday();
         st.lastResult = "draw";
         pddSave(st);
@@ -345,7 +363,7 @@ async function pddCron() {
         lines.push("积分：" + after.point);
     }
     if (after.days !== null && after.days !== undefined) lines.push("连续打卡：" + after.days + " 天");
-    pddNotify("拼多多打卡成功", lines.join("\n") || "打卡完成");
+    pddNotify("拼多多打卡成功", lines.join("\n") || "打卡完成"); pddSaveDaily(lines[0]||"打卡完成", "打卡成功", lines.slice(1).join(" · "));
 
     st.lastRunDate = pddToday();
     st.lastResult = "signed";
@@ -363,6 +381,8 @@ export default async function (ctx) {
         try { pddCaptureRequest(ctx.request); } catch (e) { pddLog("hook 异常：" + pddError(e)); }
         return undefined;
     }
+    if (ctx.cron) { const st=pddSignTime(); const n=new Date();
+      if (n.getHours()!==st.h || n.getMinutes()!==st.m) return undefined; }
     try { await pddCron(); }
     catch (e) { pddLog("cron 异常：" + pddError(e)); pddNotify("打卡异常", pddError(e)); }
     return undefined;

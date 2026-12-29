@@ -309,11 +309,13 @@ async function pmExecute(ctx, id, account, store) {
 // cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
 // 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
 const PM_PLAN = 'pingme_egern_random_plan_v1';
-function pmRandomGatePlan(now) {
+function pmRandomGatePlan(now, ctx) {
   const z = n => String(n).padStart(2, '0');
   const date = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
   const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-  let start = 380; // 窗口开始（分钟）
+  let start = 380; // 窗口开始（分钟），可由模块参数签到小时/分钟改
+  try { const h=parseInt(ctx&&ctx.env&&ctx.env['签到小时'],10), m=parseInt(ctx&&ctx.env&&ctx.env['签到分钟'],10);
+    if (h>=0&&h<=23&&m>=0&&m<=59) start=h*60+m; } catch(_){}
   const end = 1415; // 窗口结束（分钟）
   if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开3次
   const seg = (end - start) / 3;
@@ -329,7 +331,7 @@ async function pmRandomGate(ctx) {
     let plan = null;
     try { plan = ctx.storage.getJSON(PM_PLAN); } catch (_) {}
     if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 3) {
-      plan = pmRandomGatePlan(now);
+      plan = pmRandomGatePlan(now, ctx);
       ctx.storage.setJSON(PM_PLAN, plan);
       console.log('[pingme] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
     }

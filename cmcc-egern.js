@@ -765,6 +765,16 @@ async function cmccSafeMark(st, session, path, body) {
     }
 }
 
+
+// 签到时间参数（模块环境变量签到小时/分钟，默认 8:05）+ 小组件数据
+function cmccSignTime(){var h=8,m=5;try{var eh=parseInt(CTX&&CTX.env&&CTX.env['签到小时'],10),em=parseInt(CTX&&CTX.env&&CTX.env['签到分钟'],10);if(eh>=0&&eh<=23)h=eh;if(em>=0&&em<=59)m=em;}catch(e){}return{h:h,m:m};}
+function cmccSaveDaily(gain,status,extra,acc,phone){
+  try{var t=new Date();var z=function(n){return String(n).padStart(2,'0');};
+  var today=t.getFullYear()+'-'+z(t.getMonth()+1)+'-'+z(t.getDate());var st=cmccSignTime();
+  CTX.storage.setJSON('cmcc_egern_daily_v1',{date:today,gain:gain||'',status:status||'',extra:extra||'',acc:acc==null?'':String(acc),phone:phone||'',signTime:z(st.h)+':'+z(st.m),updatedAt:today+' '+z(t.getHours())+':'+z(t.getMinutes())});}catch(e){}
+}
+
+
 async function cmccTask() {
     var st = cmccLoad();
     cmccEnsureBase(st);
@@ -773,7 +783,7 @@ async function cmccTask() {
         return;
     }
     var today = cmccToday();
-    var lines = [];
+    var lines = []; var cmccGain = ''; var cmccAwards = [];
     var session = cmccStoredSession(st);
     var refreshed = false;
 
@@ -847,7 +857,7 @@ async function cmccTask() {
             lines.push("今日已签到（累计 " + acc + " 天）");
         } else {
             var prize = mark.data && mark.data.markPrize && mark.data.markPrize.name ? mark.data.markPrize.name : "";
-            lines.push("签到成功（累计 " + acc + " 天）" + (prize ? "，获得：" + prize : ""));
+            cmccGain = prize || "签到成功"; lines.push("签到成功（累计 " + acc + " 天）" + (prize ? "，获得：" + prize : ""));
         }
     }
     var chances = Array.isArray(data.taskAwardChance) ? data.taskAwardChance : [];
@@ -857,7 +867,7 @@ async function cmccTask() {
         if (!t.id) continue;
         var r = await cmccSafeMark(st, session, "mark31/taskAward/" + encodeURIComponent(String(t.id)), {});
         var pn = r && r.data && r.data.prizeName ? r.data.prizeName : "";
-        if (r && r.code === "SUCCESS" && pn) lines.push("领奖：" + pn);
+        if (r && r.code === "SUCCESS" && pn) { cmccAwards.push(pn); lines.push("领奖：" + pn); }
         else lines.push("领奖 " + t.id + "：" + ((r && (r.msg || r.status || r.code)) || "失败"));
         await cmccSleep(1200);
     }
@@ -865,6 +875,9 @@ async function cmccTask() {
     st.lastDate = today;
     st.lastResult = lines.join("；");
     cmccSave(st);
+    cmccSaveDaily(cmccGain || (cmccAwards.length ? cmccAwards.join('、') : '今日已签到'),
+      lines[0] || '', cmccAwards.length ? '领奖：' + cmccAwards.join('、') : (chances.length ? '' : '可领奖励：无'),
+      acc, cmccMaskPhone(cmccStatePhone(st)));
     cmccLog(lines.join(" | "));
     if (lines.length === 1) cmccNotify(lines[0], "");
     else cmccNotify(lines[0], lines.slice(1).join("\n"));
@@ -901,6 +914,7 @@ export default async function(ctx){
     if(text)return{body:text};
     return undefined;
   }
+  if(ctx.cron){var _st=cmccSignTime();var _n=new Date();if(_n.getHours()!==_st.h||_n.getMinutes()!==_st.m)return undefined;}
   try{await cmccTask();}
   catch(err){const msg=cmccError(err);cmccLog("任务失败："+msg);
     if(/CK|登录|会话|sid|风控|模板|App/.test(msg))cmccNotify("CK 已失效，请重新获取",msg+"\n请打开中国移动 App → 我的 → 签到有礼 进入签到页一次");
