@@ -26,59 +26,59 @@ scriptings:
   - http_request:
       name: "中国移动抓CK-活动"
       match: "^https://wx\\.10086\\.cn/qwhdhub/api/mark/"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       body_required: false
       timeout: 10
       update_interval: 86400
   - http_response:
       name: "中国移动抓CK-活动页"
       match: "^https://wx\\.10086\\.cn/qwhdhub/qwhdmark/"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       body_required: false
       timeout: 10
       update_interval: 86400
   - http_request:
       name: "中国移动抓CK-App登录"
       match: "^https://wx\\.10086\\.cn/qwhdsso/appTokenLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       body_required: true
       timeout: 10
       update_interval: 86400
   - http_response:
       name: "中国移动抓CK-App登录响应"
       match: "^https://wx\\.10086\\.cn/qwhdsso/appTokenLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       body_required: true
       timeout: 10
       update_interval: 86400
   - http_request:
       name: "中国移动抓CK-自动登录模板"
       match: "^https://client\\.app\\.coc\\.10086\\.cn/biz-orange/LN/.+autoLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       body_required: true
       timeout: 10
       update_interval: 86400
   - http_response:
       name: "中国移动抓CK-自动登录响应"
       match: "^https://client\\.app\\.coc\\.10086\\.cn/biz-orange/LN/.+autoLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       body_required: true
       timeout: 10
       update_interval: 86400
   - schedule:
       name: "中国移动签到"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       timeout: 300
       update_interval: 86400
   - generic:
       name: "中国移动签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20261229e"
       timeout: 300
       update_interval: 86400
   - generic:
       name: "中国移动今日签到"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-widget.js?v=20261229c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-widget.js?v=20261229e"
       timeout: 20
       update_interval: 86400
 

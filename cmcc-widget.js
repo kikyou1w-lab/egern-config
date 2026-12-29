@@ -47,7 +47,12 @@ export default async function (ctx) {
       text: '中国移动 ' + (isToday ? '今日获得 ' + (gain || '已签到') : '今日未签'),
       font: { size: 'headline', weight: 'semibold' } }] };
   }
-  return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 16, gap: 10,
-    children: [head, { type: 'stack', direction: 'column', gap: 7, alignItems: 'start', flex: 1,
-      padding: [14, 16, 14, 16], borderRadius: 20, shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, backgroundColor: '#FFFFFF', children: body }] };
+  // 整宽照探针写法：根 padding10/gap8，cards 为 row，白卡 leftCard flex:1 吃满横向剩余宽度。
+  // 白卡若直接挂在 widget 的纵向 children 里，flex 只管高度、宽度会缩到内容宽（画廊里半宽靠左）。
+  const leftCard = { type: 'stack', direction: 'column', flex: 1, gap: 6, alignItems: 'start',
+    padding: [12, 14, 12, 14], borderRadius: 20, backgroundColor: '#FFFFFF',
+    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, children: body };
+  const cards = { type: 'stack', direction: 'row', gap: 8, alignItems: 'center', children: [leftCard] };
+  return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 10, gap: 8,
+    children: [head, cards] };
 }

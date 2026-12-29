@@ -49,7 +49,11 @@ export default async function (ctx) {
       text: 'WeTalk ' + (isToday ? '今日 +' + fmt(d.total) + ' Coins' : '今日未签'),
       font: { size: 'headline', weight: 'semibold' } }] };
   }
-  return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 16, gap: 10,
-    children: [head, { type: 'stack', direction: 'column', gap: 7, alignItems: 'start', flex: 1,
-      padding: [14, 16, 14, 16], borderRadius: 20, shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, backgroundColor: '#FFFFFF', children: body }] };
+  // 照探针 v8：根 padding 10，cards 横排，leftCard flex:1 撑满整宽（卡直接放纵向根里 flex 只撑高、会缩成半宽靠左）
+  const leftCard = { type: 'stack', direction: 'column', flex: 1, gap: 6, alignItems: 'start',
+    padding: [12, 14, 12, 14], borderRadius: 20, backgroundColor: '#FFFFFF',
+    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, children: body };
+  const cards = { type: 'stack', direction: 'row', gap: 8, alignItems: 'center', children: [leftCard] };
+  return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 10, gap: 8,
+    children: [head, cards] };
 }

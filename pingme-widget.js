@@ -22,7 +22,12 @@ export default async function (ctx) {
     { type: 'text', text: value, font: { size: 26, weight: 'bold' }, textColor: color, maxLines: 1, minScale: 0.7 },
   ] });
   const line = text => ({ type: 'text', text, font: { size: 14, weight: 'semibold' },
-    textColor: '#1C1C1E', maxLines: 1, minScale: 0.8 });
+    textColor: '#1C1C1E', textAlign: 'left', maxLines: 1, minScale: 0.8 });
+  // 照探针 proxyhub-probe-widget-v8：cards 横排 + leftCard flex:1 横向撑满整宽。
+  // 原来白卡直接放在纵向根里、flex:1 只撑高度，宽度按内容收缩，才半宽靠左。
+  const leftCard = lines => ({ type: 'stack', direction: 'column', flex: 1, gap: 6, alignItems: 'start',
+    padding: [12, 14, 12, 14], borderRadius: 20, backgroundColor: '#FFFFFF',
+    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, children: lines });
   let body;
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('窗口 06:20 起随机3次')];
@@ -45,7 +50,8 @@ export default async function (ctx) {
       text: 'PingMe ' + (isToday ? '今日 +' + fmt(d.total) + ' Coins' : '今日未签'),
       font: { size: 'headline', weight: 'semibold' } }] };
   }
-  return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 16, gap: 10,
-    children: [head, { type: 'stack', direction: 'column', gap: 7, alignItems: 'start', flex: 1,
-      padding: [14, 16, 14, 16], borderRadius: 20, shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, backgroundColor: '#FFFFFF', children: body }] };
+  const cards = { type: 'stack', direction: 'row', gap: 8, alignItems: 'center',
+    children: [leftCard(body)] };
+  return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 10, gap: 8,
+    children: [head, cards] };
 }
