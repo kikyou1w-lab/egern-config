@@ -1,12 +1,16 @@
 // WeTalk今日奖励小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每小时刷新
 // 数据来自 wetalk-egern.js 写入的 storage（wetalk_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
+// CK 状态读 wetalk_egern_accounts_v1（抓 CK 脚本存账号的键）：已抓 CK 没签到记录显示「CK已抓到·今日未签到」，真没 CK 才显示请先抓CK。
 export default async function (ctx) {
   const KEY = 'wetalk_egern_daily_v1';
   const refreshAfter = new Date(Date.now() + 3600 * 1000).toISOString();
   let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {}
   let ck = null; try { ck = ctx.storage.getJSON('wetalk_egern_accounts_v1'); } catch (_) {}
   if (!ck) { try { ck = ctx.storage.get('wetalk_egern_accounts_v1'); } catch (_) {} }
-  const hasCK = !!(ck && (typeof ck === 'string' ? ck.length > 2 : Object.keys(ck).length));
+  if (typeof ck === 'string') { try { ck = JSON.parse(ck); } catch (_) {} }
+  const hasCK = !!(ck && (typeof ck === 'string' ? ck.trim().length > 2
+    : Array.isArray(ck) ? ck.length
+    : Object.keys(ck).length));
   const t = new Date(); const z = n => String(n).padStart(2, '0');
   const today = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}`;
   const isToday = d && d.date === today;
