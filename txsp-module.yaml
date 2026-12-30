@@ -18,6 +18,7 @@ env_schema:
 
 mitm:
   hostnames:
+    - "pbaccess.video.qq.com"
     - "vip.video.qq.com"
     - "access.video.qq.com"
     - "v.qq.com"
@@ -25,20 +26,20 @@ mitm:
 scriptings:
   - http_request:
       name: "腾讯视频抓CK"
-      match: "^https://(vip\.video\.qq\.com/|access\.video\.qq\.com/|v\.qq\.com/)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230d"
+      match: "^https://(pbaccess\\.video\\.qq\\.com/|vip\\.video\\.qq\\.com/|access\\.video\\.qq\\.com/|v\\.qq\\.com/)"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230e"
       body_required: false
       timeout: 10
       update_interval: 86400
   - schedule:
       name: "腾讯视频签到"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230d"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230e"
       timeout: 120
       update_interval: 86400
   - generic:
       name: "腾讯视频签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230d"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230e"
       timeout: 120
       update_interval: 86400
   - generic:

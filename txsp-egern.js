@@ -6,7 +6,7 @@ const NAME="腾讯视频",DEF_H=8,DEF_M=25;
 const STATE_KEY="txsp_egern_state_v1",DAILY_KEY="txsp_egern_daily_v1",ATTEMPT_KEY="txsp_egern_attempt_v1";
 const REFRESH_URL="https://pbaccess.video.qq.com/trpc.anywhere_door.account.Account/Refresh?vplatform=5";
 const CHECKIN_URL="https://vip.video.qq.com/rpc/trpc.new_task_system.task_system.TaskSystem/CheckIn?rpc_data=%7B%7D";
-const UA="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+const UA="Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
 let CTX=null;
 function hdr(h,n){if(h&&typeof h.get==="function"){try{return String(h.get(n)||"");}catch(e){}}
@@ -37,7 +37,7 @@ async function reqJSON(method,url,cookie,bodyObj){
     resp=await CTX.http.post(url,opts);}
   else resp=await CTX.http.get(url,opts);
   const body=await resp.text();let json=null;try{json=JSON.parse(body||"");}catch(e){}
-  let setCookie="";try{setCookie=hdr(resp.headers,"set-cookie");}catch(e){}
+  let setCookie="";try{const h=resp.headers;setCookie=(h&&typeof h.getAll==="function")?h.getAll("set-cookie").join("; "):hdr(h,"set-cookie");}catch(e){}
   return{status:resp.status,json,body:body||"",setCookie};}
 
 // 抓取字段：refresh_token/vusession/vuserid 是刷新登录态必需，旧版漏抓导致 vusession 过期后签到返回 {}
@@ -47,11 +47,33 @@ const FIELDS=["vqq_access_token","vqq_openid","vqq_appid","main_login","vdevice_
 function hasCore(ck){return !!(ck&&(ck.vqq_refresh_token||ck.v_t_refresh_token)&&(ck.vqq_vuserid||ck.v_vuserid));}
 function capture(req){
   const st=load();st.cookies=st.cookies||{};
-  const had=hasCore(st.cookies);let dirty=false;
+  const had=hasCore(st.cookies);
+  const fromPb=/^https:\/\/pbaccess\.video\.qq\.com\//.test(String((req&&req.url)||""));
+  // 已有完整 CK 且未标记失效: 不再抓、不覆盖（老板定）；旧版子集 CK 允许从 pbaccess 补全一次
+  if(had&&!st.needRecapture&&st.full)return;
+  if(had&&!st.needRecapture&&!fromPb)return;
   const m=parseCk(hdr(req&&req.headers,"cookie"));
-  FIELDS.forEach(k=>{if(m[k]&&st.cookies[k]!==m[k]){st.cookies[k]=m[k];dirty=true;}});
-  if(dirty){st.updatedAt=Date.now();CTX.storage.setJSON(STATE_KEY,st);
-    if(!had&&hasCore(st.cookies))notify("CK 获取成功","登录凭证已自动保存，每日自动签到领 V力值");}
+  if(!Object.keys(m).length)return;
+  let dirty=false;
+  // 原合集 tenvideo 存整段 Cookie，旧版只存字段子集可能是刷新返回 {} 的原因之一，现整段合并
+  Object.keys(m).forEach(k=>{if(m[k]&&st.cookies[k]!==m[k]){st.cookies[k]=m[k];dirty=true;}});
+  if(fromPb&&hasCore(st.cookies)&&!st.full){st.full=true;dirty=true;}
+  if(dirty){st.updatedAt=Date.now();
+    const wasNeed=!!st.needRecapture;
+    if(hasCore(st.cookies)&&(wasNeed||fromPb))st.needRecapture=false;
+    CTX.storage.setJSON(STATE_KEY,st);
+    if(hasCore(st.cookies)&&(!had||wasNeed))notify("CK 获取成功","登录凭证已自动保存，每日自动签到领 V力值");}
+}
+function markRecapture(st){try{st.needRecapture=true;CTX.storage.setJSON(STATE_KEY,st);}catch(e){}}
+function diag(rf,ck){
+  const j=(rf&&rf.json)||{},keys=Object.keys(j);
+  const miss=[];if(!(ck.vqq_refresh_token||ck.v_t_refresh_token))miss.push("refresh_token");
+  if(!(ck.vqq_vuserid||ck.v_vuserid))miss.push("vuserid");
+  if(!(ck.vqq_vusession||ck.v_vusession))miss.push("vusession");
+  return "HTTP "+(rf?rf.status:"无")+"，返回字段:"+(keys.length?keys.join(","):"空{}")+
+    (j.ret!=null?"，ret="+j.ret:"")+((j.err_msg||j.msg)?"，"+(j.err_msg||j.msg):"")+
+    "，CK字段:"+(miss.length?"缺"+miss.join("/"):"齐全")+
+    "，响应长度:"+((rf&&rf.body)?rf.body.length:0);
 }
 function judge(j){
   if(j&&j.ret===0&&j.check_in_score!=null)return"ok";
@@ -66,8 +88,10 @@ async function refresh(st,ck){
   const vurefresh=ck.vqq_refresh_token||ck.v_t_refresh_token||"";
   if(!vurefresh||!vuid)return null;
   const rf=await reqJSON("POST",REFRESH_URL,ckLine(ck),
-    {vuid:String(vuid),vusession:vusession,vurefresh:vurefresh});
+    {vuid:Number(vuid)||vuid,vusession:vusession,vurefresh:vurefresh});
   const rdata=(rf.json&&(rf.json.data||rf.json))||{};
+  if(!rdata.vusession&&rf.setCookie){const sm0=parseCk(rf.setCookie.replace(/,(?=[^;,=]+?=)/g,";"));
+    if(sm0.vqq_vusession||sm0.v_vusession)rdata.vusession=sm0.vqq_vusession||sm0.v_vusession;}
   if(!rdata.vusession)return rf;
   ck.vqq_vusession=rdata.vusession;ck.v_vusession=rdata.vusession;
   const newRefresh=rdata.vurefresh||rdata.refresh_token;
@@ -88,9 +112,9 @@ async function run(){
   if(verdict==="auth"){
     const rf=await refresh(st,ck);
     if(!rf){
-      notify("CK 不完整","缺刷新凭证（旧版抓的 CK 不够）\n请打开腾讯视频 → 会员页一次重新抓 CK，再点手动版验证");return;}
+      markRecapture(st);notify("CK 不完整","缺刷新凭证（旧版抓的 CK 不够）\n请打开腾讯视频 → 会员页一次重新抓 CK，再点手动版验证\n"+diag(null,ck));return;}
     if(!(rf.json&&((rf.json.data||rf.json).vusession))){
-      notify("刷新登录态失败","自动刷新也失败，请打开腾讯视频会员页一次重新抓 CK，必要时手动签到\n返回："+JSON.stringify(rf.json||{}).slice(0,160));return;}
+      markRecapture(st);notify("刷新登录态失败","自动刷新也失败，请打开腾讯视频会员页一次重新抓 CK，必要时手动签到\n"+diag(rf,ck)+"\n返回："+JSON.stringify(rf.json||{}).slice(0,160));return;}
     res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
     j=res.json||{};verdict=judge(j);
   }
@@ -101,9 +125,9 @@ async function run(){
   }else if(verdict==="done"){
     notify("今日已签到","今日已签到");saveDaily("今日已签到","已签到","");
   }else if(verdict==="auth"){
-    notify("CK 已失效","自动刷新后仍鉴权失败，请打开腾讯视频会员页一次重新抓 CK\n返回："+s.slice(0,160));
+    markRecapture(st);notify("CK 已失效","自动刷新后仍鉴权失败，请打开腾讯视频会员页一次重新抓 CK\n"+diag(res,ck)+"\n返回："+s.slice(0,160));
   }else{
-    notify("签到失败","可能需滑块验证\n请打开腾讯视频会员页一次，必要时手动签到\n返回："+s.slice(0,160));
+    notify("签到失败","可能需滑块验证\n请打开腾讯视频会员页一次，必要时手动签到\n"+diag(res,ck)+"\n返回："+s.slice(0,160));
   }
 }
 export default async function(ctx){CTX=ctx;
