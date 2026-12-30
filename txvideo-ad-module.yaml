@@ -1,0 +1,66 @@
+name: "腾讯视频净化"
+description: "去除开屏广告、视频播放前广告、底部的多余 tab 栏、我的页面美化、我的界面顶部广告。原资源 ZenmoFeiShi/Qx 腾讯视频净化，脚本运行时从原仓库拉取。需要开启解密（MITM）并装好证书。与腾讯视频签到模块域名不重叠，可同时开。"
+author: "ZenmoFeiShi / kikyou1w-lab"
+icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/29/bd/0e/29bd0e64-5b83-4e5d-e3ca-bc01b4381cbb/AppIcon-0-0-1x_U007epad-0-1-0-0-sRGB-85-220.png/512x512bb.jpg"
+
+rules:
+  - domain:
+      match: "iacc.stgw.qq.com"
+      policy: REJECT
+  - domain:
+      match: "tacc.video.qq.com"
+      policy: REJECT
+
+mitm:
+  hostnames:
+    - "i.video.qq.com"
+    - "iacc.qq.com"
+    - "config.ab.qq.com"
+    - "rdelivery.qq.com"
+
+scriptings:
+  - http_request:
+      name: "腾讯视频净化-请求"
+      match: "^https?://i\\.video\\.qq\\.com/(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261230a"
+      body_required: true
+      binary_body: true
+      max_size: 4194304
+      timeout: 30
+      update_interval: 86400
+  - http_response:
+      name: "腾讯视频净化-响应"
+      match: "^https?://i\\.video\\.qq\\.com/(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261230a"
+      body_required: true
+      binary_body: true
+      max_size: 4194304
+      timeout: 30
+      update_interval: 86400
+  - http_response:
+      name: "腾讯视频净化-iacc"
+      match: "^https?://iacc\\.qq\\.com/(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261230a"
+      body_required: true
+      binary_body: true
+      max_size: 4194304
+      timeout: 30
+      update_interval: 86400
+  - http_response:
+      name: "腾讯视频净化-tab"
+      match: "^https?://config\\.ab\\.qq\\.com/tab/GetTabRemoteConfig(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261230a"
+      body_required: true
+      binary_body: true
+      max_size: 4194304
+      timeout: 30
+      update_interval: 86400
+  - http_response:
+      name: "腾讯视频净化-rdelivery"
+      match: "^https://rdelivery\\.qq\\.com/v1/sdkconfig/get(\\?.*)?$"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261230a"
+      body_required: true
+      binary_body: false
+      max_size: 4194304
+      timeout: 30
+      update_interval: 86400
