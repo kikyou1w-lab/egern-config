@@ -818,8 +818,18 @@ export default async function (ctx) {
     const isText = url.indexOf('rdelivery.qq.com') >= 0;
     let bytes = null;
     // 只读当前脚本类型对应的 body，另一侧不读，避免等流挂住
-    if (isResp) { try { bytes = await ctx.response.arrayBuffer(); } catch (e) {} }
-    else { try { bytes = await ctx.request.arrayBuffer(); } catch (e) {} }
+    // 2026-12-31 真机 iacc 仍超时: 改写逻辑本地 4MB body 只要 2ms, 唯一能挂的是
+    // arrayBuffer() 等流不返回。给读 body 加 5 秒限时, 超时立刻原样放行不挡 App。
+    const readBody = async (obj) => {
+      try {
+        return await Promise.race([
+          obj.arrayBuffer(),
+          new Promise(r => setTimeout(() => r(null), 5000))
+        ]);
+      } catch (e) { return null; }
+    };
+    bytes = await readBody(isResp ? ctx.response : ctx.request);
+    if (!bytes) return undefined; // body 没读到/读超时: 原样放行, 不改写也不等待
     const dec = b => { try { return new TextDecoder('utf-8', { fatal: false }).decode(b); } catch (e) { return ''; } };
     const G = globalThis;
     G.$request = {
