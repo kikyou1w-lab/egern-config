@@ -54,14 +54,20 @@ async function runOriginal(ctx,entry,hooks){
   // 拉不到/超时用上次缓存原样跑, 抓 CK 不再被拉脚本拖死。
   const cacheKey='paperclip_script_cache_'+entry.key+'_'+entry.kind;
   let code='';
-  try{
-    const resp=await Promise.race([
-      ctx.http.get(entry.url,{timeout:15000,redirect:'follow'}),
-      new Promise((_,rej)=>setTimeout(()=>rej(new Error('拉取原脚本超时')),16000))
-    ]);
-    code=await resp.text();
-    if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); }catch(e){} }
-  }catch(e){ code=''; }
+  // 抓取类缓存优先: 2026-12-31 网易云 Cookie 抓成功后又超时, 根因之一是每次抓取都联网
+  // 拉原脚本, App 一串请求触发多个抓取实例叠着等网络。已有缓存直接用缓存跑, 不联网;
+  // 没缓存才拉, 拉取限时 10 秒。签到类仍联网拉最新版, 拉不到用缓存。
+  if(entry.kind==='cookie'){ try{ code=ctx.storage.get(cacheKey)||''; }catch(e){} }
+  if(!code||code.length<50){
+    try{
+      const resp=await Promise.race([
+        ctx.http.get(entry.url,{timeout:10000,redirect:'follow'}),
+        new Promise((_,rej)=>setTimeout(()=>rej(new Error('拉取原脚本超时')),11000))
+      ]);
+      code=await resp.text();
+      if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); }catch(e){} }
+    }catch(e){ code=''; }
+  }
   if(!code||code.length<50){
     try{ code=ctx.storage.get(cacheKey)||''; }catch(e){}
   }
@@ -104,11 +110,18 @@ async function runOriginal(ctx,entry,hooks){
   G.$persistentStore={
     read:k=>{ try{ const v=ctx.storage.get(k); return v==null?'':v; }catch(e){ return ''; } },
     write:(v,k)=>{ try{ ctx.storage.set(k,String(v)); return true; }catch(e){ return false; } } };
-  G.$notification={ post:(t,s,b,opts)=>{
-      const text=[t,s,b].filter(Boolean).join(' ');
+  const postNotify=(t,s2,b)=>{
+      const text=[t,s2,b].filter(Boolean).join(' ');
       if(hooks&&hooks.onNotify) hooks.onNotify(text);
-      try{ ctx.notify({title:String(t||''),subtitle:String(s||''),body:String(b||''),sound:true,duration:8}); }catch(e){}
-    } };
+      try{ ctx.notify({title:String(t||''),subtitle:String(s2||''),body:String(b||''),sound:true,duration:8}); }catch(e){}
+      // 抓取已报成功就别再等原脚本收尾: 有些脚本成功后还挂着异步请求不调 $done,
+      // 等满内部兜底会被 Egern 终止报超时 (网易云 07:35 成功、07:36 超时即此类叠加)。
+      // 成功文案出现后 1 秒宽限即自行收尾, 宽限内原脚本正常 $done 不受影响。
+      if(entry.kind==='cookie'&&CK_OK_RE.test(text)&&!/稍后自动补全/.test(text))
+        setTimeout(()=>doneResolve(doneVal||{}),1000);
+    };
+  G.$notification={ post:postNotify };
+  G.$notify=postNotify;
   const send=(method,req,cb)=>{
     (async()=>{
       try{
@@ -132,8 +145,8 @@ async function runOriginal(ctx,entry,hooks){
   G.$done=v=>{ doneVal=v||{}; doneResolve(doneVal); };
   // 原脚本为顶层语句 + 异步回调, eval 后等 $done; 超时按入口类型兜底
   // 内部兜底必须小于模块 timeout, 否则先被 Egern 终止报超时 (海底捞 7:23 跑满 300 秒即此因):
-  // 抓取/战报模块 120 秒 -> 内部 100 秒; 签到模块多为 300 秒 -> 内部 260 秒先收尾
-  const timeoutMs=(entry.kind==='cookie'||entry.kind==='report')?100000:260000;
+  // 抓取模块 120 秒 -> 内部 45 秒先收尾 (抓取本应秒级完成); 战报 100 秒; 签到多为 300 秒 -> 内部 260 秒
+  const timeoutMs=entry.kind==='cookie'?45000:(entry.kind==='report'?100000:260000);
   let timer; const timeoutPromise=new Promise(r=>{ timer=setTimeout(()=>r({__timeout:true}),timeoutMs); });
   (0,eval)(code);
   const v=await Promise.race([donePromise,timeoutPromise]);
@@ -195,10 +208,18 @@ export default async function(ctx){
     const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
     const entryAt=(st.entries&&st.entries[name])||0;
     if(!force&&entryAt&&(!st.needRecapture||entryAt>(st.at||0))) return undefined;
-    // 旧版只有整体 captured 标记: 微博两段式除外 (须两段齐全才算抓到, 见下方),
-    // 其余按已抓到跳过, 免得升级后把已有 CK 覆盖一遍
-    if(!force&&!entryAt&&!st.entries&&st.captured&&!st.needRecapture
-       &&entry.key!=='weibotalk'&&entry.key!=='mihoyo') return undefined;
+    // 已有 CK 且未标记失效: 立刻同步收尾跳过, 不联网拉原脚本 (老板规矩: 抓到不再抓)。
+    // 多入口脚本 (高德/移动/联通各入口抓不同数据、微博/米游社两段式) captured 只代表
+    // 其中一段/一入口抓到, 仍按入口级 entries 判断, 不在此整体跳过。
+    const multiEntry=['amap','cmcc','unicom','weibotalk','mihoyo'].includes(entry.key);
+    if(!force&&!multiEntry&&st.captured&&!st.needRecapture) return undefined;
+    // 抓取节流锁: App 进页面一串请求会触发多个抓取实例, 第一个还没抓完标记,
+    // 后面的也全跑起来叠着等网络/等收尾, 最后报超时 (网易云 07:35 成功后 07:36 超时)。
+    // 同一入口 120 秒内只放行一次抓取, 其余立刻跳过; 先写尝试时间再跑原脚本。
+    const attemptAt=(st.attempts&&st.attempts[name])||0;
+    if(Date.now()-attemptAt<120000) return undefined;
+    const attempts=Object.assign({},st.attempts||{}); attempts[name]=Date.now();
+    setCkState(ctx,entry.key,Object.assign({},st,{attempts}));
   }
 
   let notifyText='';
@@ -226,7 +247,7 @@ export default async function(ctx){
     if(okText||(!twoStage&&(st.needRecapture||force)&&!failText)){
       const entries=Object.assign({},st.entries||{});
       entries[name]=Date.now();
-      setCkState(ctx,entry.key,{captured:Date.now(),entries});
+      setCkState(ctx,entry.key,{captured:Date.now(),entries,attempts:st.attempts||{}});
     }
     // 抓取脚本可能改写请求/响应, 原样透传
     const v=result.done||{};
@@ -263,7 +284,7 @@ export default async function(ctx){
       CK_BAD_RE.test(stripGuards(notifyText+'\n'+statusText+'\n'+detailText)));
     if(bad&&!st.needRecapture){
       setCkState(ctx,entry.key,{captured:st.captured||0,entries:st.entries||{},
-        needRecapture:true,at:Date.now()});
+        attempts:st.attempts||{},needRecapture:true,at:Date.now()});
       try{ ctx.notify({title:(SWITCHES[entry.key]||name)+' CK 已失效',
         body:'请打开对应 App 进签到/会员页面一次, 自动重抓新 CK',sound:true,duration:8}); }catch(e){}
     }
