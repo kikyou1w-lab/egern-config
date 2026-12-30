@@ -30,8 +30,8 @@ function summaryArg(ctx){
 }
 function ckState(ctx,key){ try{ return ctx.storage.getJSON('paperclip_ck_state_'+key)||{}; }catch(e){ return {}; } }
 function setCkState(ctx,key,st){ try{ ctx.storage.setJSON('paperclip_ck_state_'+key,st); }catch(e){} }
-const CK_OK_RE=/Cookie\s*获取成功|获取成功|保存成功|抓取成功|已自动更新|已获取[^，。\n]{0,12}Cookie|Cookie\s*已(保存|更新|获取)/i;
-const CK_BAD_RE=/CK\s*(已)?(失效|过期|无效)|Cookie\s*(已)?(失效|过期|无效|解析失败|不完整|格式错误)|token\s*(已)?(失效|过期|无效)|openid\s*(已)?失效|会话(密钥)?\s*(已)?失效|s_k\s*(已)?过期|刷新\s*vusession\s*失败|缺\s*refresh_token|用户信息失效|请求已过期|not\s*login|未登录|重新登录|登录(态|状态)?\s*(已)?(失效|过期)|凭证(已)?(失效|过期)|重抓|请重新抓|重新抓取|重新触发抓取|重新打开页面抓取|重新获取\s*Cookie/i;
+const CK_OK_RE=/Cookie\s*获取成功|获取成功|保存成功|抓取成功|已自动更新|已获取[^，。\n]{0,12}Cookie|Cookie\s*已(保存|更新|获取)|标识已保存/i;
+const CK_BAD_RE=/CK\s*(已)?(失效|过期|无效)|Cookie\s*(可能)?(已)?(失效|过期|无效|解析失败|不完整|格式错误)|token\s*(已)?(失效|过期|无效)|openid\s*(已)?失效|会话(密钥)?\s*(已)?失效|s_k\s*(已)?过期|刷新\s*vusession\s*失败|缺\s*refresh_token|用户信息失效|请求已过期|not\s*login|未登录|重新登录|需要去登录|登录(态|状态)?\s*(已)?(失效|过期)|凭证(已)?(失效|过期)|重抓|请重新抓|重新抓取|重新触发抓取|重新打开页面抓取|重新获取\s*Cookie|重进[^，。\n]{0,10}抓取|重新进入[^，。\n]{0,10}抓取/i;
 // 否定/条件句守卫: 这些文案里带失效字样但不是真失效, 判定前先剔掉
 function stripGuards(t){
   return String(t||'')
@@ -49,8 +49,10 @@ async function runOriginal(ctx,entry,hooks){
   if(!code||code.length<50) throw new Error('拉取原脚本失败 HTTP '+resp.status);
   let doneVal, doneResolve;
   const donePromise=new Promise(r=>{doneResolve=r;});
+  // header 大小写各引擎不一, 原样保留再补一份小写键, 脚本按哪种大小写取都能拿到
   const hdrs=h=>{ const o={}; try{ if(h&&h.forEach)h.forEach((v,k)=>{o[k]=v;}); }catch(e){}
-    try{ Object.keys(h||{}).forEach(k=>{ if(typeof h[k]==='string')o[k]=h[k]; }); }catch(e){} return o; };
+    try{ Object.keys(h||{}).forEach(k=>{ if(typeof h[k]==='string')o[k]=h[k]; }); }catch(e){}
+    Object.keys(o).forEach(k=>{ const lk=k.toLowerCase(); if(!(lk in o))o[lk]=o[k]; }); return o; };
   let reqBody='', respBody='';
   if(ctx.request){ try{ reqBody=await ctx.request.text(); }catch(e){} }
   if(ctx.response){ try{ respBody=await ctx.response.text(); }catch(e){} }
