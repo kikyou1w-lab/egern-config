@@ -49,9 +49,23 @@ function todayStr(){ const d=new Date(),z=n=>String(n).padStart(2,'0');
   return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()); }
 
 async function runOriginal(ctx,entry,hooks){
-  const resp=await ctx.http.get(entry.url,{timeout:60000,redirect:'follow'});
-  const code=await resp.text();
-  if(!code||code.length<50) throw new Error('拉取原脚本失败 HTTP '+resp.status);
+  // 2026-12-31 真机「腾讯视频 Cookie」超时: 每次运行联网拉原脚本, 拉取上限 60 秒
+  // 与模块 timeout 60 秒叠满, 网慢就被终止。改: 拉取限时 15 秒 + 成功后存缓存,
+  // 拉不到/超时用上次缓存原样跑, 抓 CK 不再被拉脚本拖死。
+  const cacheKey='paperclip_script_cache_'+entry.key+'_'+entry.kind;
+  let code='';
+  try{
+    const resp=await Promise.race([
+      ctx.http.get(entry.url,{timeout:15000,redirect:'follow'}),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error('拉取原脚本超时')),16000))
+    ]);
+    code=await resp.text();
+    if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); }catch(e){} }
+  }catch(e){ code=''; }
+  if(!code||code.length<50){
+    try{ code=ctx.storage.get(cacheKey)||''; }catch(e){}
+  }
+  if(!code||code.length<50) throw new Error('拉取原脚本失败且无缓存');
   let doneVal, doneResolve;
   const donePromise=new Promise(r=>{doneResolve=r;});
   // header 大小写各引擎不一, 原样保留再补一份小写键, 脚本按哪种大小写取都能拿到
@@ -59,8 +73,10 @@ async function runOriginal(ctx,entry,hooks){
     try{ Object.keys(h||{}).forEach(k=>{ if(typeof h[k]==='string')o[k]=h[k]; }); }catch(e){}
     Object.keys(o).forEach(k=>{ const lk=k.toLowerCase(); if(!(lk in o))o[lk]=o[k]; }); return o; };
   let reqBody='', respBody='';
-  if(ctx.request){ try{ reqBody=await ctx.request.text(); }catch(e){} }
-  if(ctx.response){ try{ respBody=await ctx.response.text(); }catch(e){} }
+  const readText=async obj=>{ try{ return await Promise.race([obj.text(),
+    new Promise(r=>setTimeout(()=>r(''),5000))]); }catch(e){ return ''; } };
+  if(ctx.request) reqBody=await readText(ctx.request);
+  if(ctx.response) respBody=await readText(ctx.response);
   const G=globalThis;
   // 手动入口强制 merge=false, 点完立刻有通知, 不等汇总
   G.$argument = entry.arg==='summary' ? summaryArg(ctx)
@@ -98,7 +114,8 @@ async function runOriginal(ctx,entry,hooks){
       try{
         const r=typeof req==='string'?{url:req}:(req||{});
         // timeout 单位不一: Surge 是秒, 部分脚本传毫秒 (10000); >1000 按毫秒
-        const opts={headers:r.headers||{},timeout:(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):60000),
+        // 单次请求限时封顶 30 秒: 海底捞等脚本多请求串行, 每请求等 60 秒会叠满模块超时
+        const opts={headers:r.headers||{},timeout:Math.min(30000,(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):30000)),
                     redirect:r['auto-redirect']===false?'manual':'follow'};
         if(r.body!=null) opts.body=typeof r.body==='string'?r.body:JSON.stringify(r.body);
         const fn=ctx.http[method.toLowerCase()]||ctx.http.get;
@@ -114,7 +131,9 @@ async function runOriginal(ctx,entry,hooks){
                   head:(req,cb)=>send('HEAD',req,cb), patch:(req,cb)=>send('PATCH',req,cb) };
   G.$done=v=>{ doneVal=v||{}; doneResolve(doneVal); };
   // 原脚本为顶层语句 + 异步回调, eval 后等 $done; 超时按入口类型兜底
-  const timeoutMs=(entry.kind==='cookie'||entry.kind==='report')?55000:590000;
+  // 内部兜底必须小于模块 timeout, 否则先被 Egern 终止报超时 (海底捞 7:23 跑满 300 秒即此因):
+  // 抓取/战报模块 120 秒 -> 内部 100 秒; 签到模块多为 300 秒 -> 内部 260 秒先收尾
+  const timeoutMs=(entry.kind==='cookie'||entry.kind==='report')?100000:260000;
   let timer; const timeoutPromise=new Promise(r=>{ timer=setTimeout(()=>r({__timeout:true}),timeoutMs); });
   (0,eval)(code);
   const v=await Promise.race([donePromise,timeoutPromise]);
