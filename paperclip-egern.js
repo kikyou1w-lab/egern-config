@@ -3,6 +3,9 @@
 // Surge 全局 ($httpClient/$persistentStore/$notification/$done/$request/$response/$argument)
 // -> Egern ctx (http/storage/notify/request/response/env)。
 // 开关: 模块环境变量里每个脚本一项 (键=英文名), 默认开; 填 # 或 0 或 off 关掉 (定时/手动/抓取都不跑)。
+// 默认关 (填 1 或开才启用): cmcc 中国移动 (与老板现有移动模块重叠且脚本全混淆)、
+//   sgcc 网上国网/agentrouter (要填账号密码, 与老板规矩冲突, 待老板拍板)、
+//   huisheng 惠省 (381KB 混淆+美团指纹重放, 未审完, 待老板拍板)。
 // merge: true=统一汇总通知(默认), false=各脚本自己弹。汇总时间: 环境变量 汇总小时/汇总分钟, 默认 11:30。
 // CK 规则 (老板定): 抓到 CK 后抓取直接跳过、不覆盖、不弹通知; 签到判定 CK 失效时标记待重抓并通知,
 //   之后下一次抓取才允许覆盖保存新 CK, 抓到后清除标记。手动强制重抓: 环境变量 重抓_<英文名> 填 1。
@@ -10,10 +13,13 @@ const REGISTRY = {"签到汇总": {"key": "summary", "url": "https://raw.githubu
 const SWITCHES = {"pan1": "123网盘社区签到", "agentrouter": "AgentRouter 签到", "baidunetdisk": "百度网盘成长值签到", "bhg": "北京华联签到", "amap": "高德地图签到", "hellobike": "哈啰签到", "ikang": "爱康签到", "haidilao": "海底捞签到", "huisheng": "惠省红包墙领券", "laifen": "徕芬签到", "linghu": "灵狐灵购签到", "linli": "林里签到", "longde": "龙德广场签到", "lhtj": "龙湖天街签到", "lhtj_app": "龙湖天街 App 签到", "miniso": "名创优品签到", "mihoyo": "米游社签到", "nodeseek": "NodeSeek 签到", "ppmt": "泡泡玛特签到", "qqmusic": "QQ 音乐", "camscanner": "扫描全能王抽奖", "smzdm": "什么值得买签到", "pinduoduo": "拼多多签到", "unicom": "中国联通签到", "sfexpress": "顺丰速运签到", "tenvideo": "腾讯视频签到", "tingtingfm": "听听FM 签到", "tuhu": "途虎养车签到", "wanda": "万达电影签到", "sgcc": "网上国网签到", "netease": "网易云签到", "weibotalk": "微博超话签到", "wedome": "味多美签到", "wps": "WPS 签到与福利", "heybox": "小黑盒签到", "milottery": "小米抽奖签到", "mishop": "小米商城签到", "youpin": "小米有品签到", "newmixc": "一点万象签到", "youzan": "影视飓风签到", "cmcc": "中国移动签到", "dreame": "追觅签到"};
 
 function envOf(ctx,k){ try{ const v=ctx.env&&ctx.env[k]; return v==null?'':String(v); }catch(e){ return ''; } }
+const DEFAULT_OFF={cmcc:1,sgcc:1,agentrouter:1,huisheng:1};
 function disabled(ctx,key){
   if(!key||key==='summary') return false;
   const v=envOf(ctx,key).trim();
-  return v==='#'||v==='0'||/^off$/i.test(v)||v==='关';
+  if(v==='#'||v==='0'||/^off$/i.test(v)||v==='关') return true;
+  if(DEFAULT_OFF[key]) return !(v==='1'||v==='开'||/^on$/i.test(v)||v==='true');
+  return false;
 }
 function mergeOn(ctx){ const v=envOf(ctx,'merge').trim().toLowerCase(); return !(v==='false'||v==='0'||v==='#'||v==='off'); }
 function summaryArg(ctx){
@@ -24,8 +30,16 @@ function summaryArg(ctx){
 }
 function ckState(ctx,key){ try{ return ctx.storage.getJSON('paperclip_ck_state_'+key)||{}; }catch(e){ return {}; } }
 function setCkState(ctx,key,st){ try{ ctx.storage.setJSON('paperclip_ck_state_'+key,st); }catch(e){} }
-const CK_OK_RE=/Cookie\s*获取成功|获取成功|保存成功|抓取成功/;
-const CK_BAD_RE=/CK\s*失效|Cookie\s*失效|登录(态|状态)?(已)?(失效|过期)|凭证(已)?(失效|过期)|需(要)?重抓|重新抓取|重新获取\s*Cookie|请重新登录/;
+const CK_OK_RE=/Cookie\s*获取成功|获取成功|保存成功|抓取成功|已自动更新|已获取[^，。\n]{0,12}Cookie|Cookie\s*已(保存|更新|获取)/i;
+const CK_BAD_RE=/CK\s*(已)?(失效|过期|无效)|Cookie\s*(已)?(失效|过期|无效|解析失败|不完整|格式错误)|token\s*(已)?(失效|过期|无效)|openid\s*(已)?失效|会话(密钥)?\s*(已)?失效|s_k\s*(已)?过期|刷新\s*vusession\s*失败|缺\s*refresh_token|用户信息失效|请求已过期|not\s*login|未登录|重新登录|登录(态|状态)?\s*(已)?(失效|过期)|凭证(已)?(失效|过期)|重抓|请重新抓|重新抓取|重新触发抓取|重新打开页面抓取|重新获取\s*Cookie/i;
+// 否定/条件句守卫: 这些文案里带失效字样但不是真失效, 判定前先剔掉
+function stripGuards(t){
+  return String(t||'')
+    .replace(/\([^)]*若[^)]*\)/g,'').replace(/（[^）]*若[^）]*）/g,'')
+    .replace(/非\s*Cookie\s*失效/g,'').replace(/重新抓取没有用/g,'')
+    .replace(/若[^，。\n]{0,16}失效/g,'').replace(/爆款需重抓/g,'')
+    .replace(/若提示[^，。\n]*/g,'');
+}
 function todayStr(){ const d=new Date(),z=n=>String(n).padStart(2,'0');
   return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()); }
 
@@ -41,15 +55,31 @@ async function runOriginal(ctx,entry,hooks){
   if(ctx.request){ try{ reqBody=await ctx.request.text(); }catch(e){} }
   if(ctx.response){ try{ respBody=await ctx.response.text(); }catch(e){} }
   const G=globalThis;
+  // 手动入口强制 merge=false, 点完立刻有通知, 不等汇总
   G.$argument = entry.arg==='summary' ? summaryArg(ctx)
-              : entry.arg==='merge' ? ('merge='+(mergeOn(ctx)?'true':'false')) : '';
+              : entry.arg==='merge' ? ('merge='+((entry.kind==='manual')?'false':(mergeOn(ctx)?'true':'false'))) : '';
+  // 老脚本签名常用 escape/unescape/atob/btoa, 引擎缺哪个补哪个
+  if(typeof G.escape!=='function') G.escape=s=>encodeURIComponent(String(s)).replace(/%20/g,'+');
+  if(typeof G.unescape!=='function') G.unescape=s=>{ try{ return decodeURIComponent(String(s).replace(/\+/g,'%20')); }catch(e){ return String(s); } };
+  if(typeof G.atob!=='function'||typeof G.btoa!=='function'){
+    const B64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    if(typeof G.btoa!=='function') G.btoa=s=>{ s=String(s); let o='';
+      for(let i=0;i<s.length;i+=3){ const a=s.charCodeAt(i),b=s.charCodeAt(i+1),c=s.charCodeAt(i+2);
+        o+=B64[a>>2]+B64[((a&3)<<4)|((b||0)>>4)]+(isNaN(b)?'=':B64[((b&15)<<2)|((c||0)>>6)])+(isNaN(c)?'=':B64[c&63]); }
+      return o; };
+    if(typeof G.atob!=='function') G.atob=s=>{ s=String(s).replace(/[^A-Za-z0-9+/=]/g,''); let o='';
+      for(let i=0;i<s.length;i+=4){ const a=B64.indexOf(s[i]),b=B64.indexOf(s[i+1]),c=B64.indexOf(s[i+2]),d=B64.indexOf(s[i+3]);
+        o+=String.fromCharCode((a<<2)|(b>>4)); if(c>=0&&s[i+2]!=='=')o+=String.fromCharCode(((b&15)<<4)|(c>>2));
+        if(d>=0&&s[i+3]!=='=')o+=String.fromCharCode(((c&3)<<6)|d); }
+      return o; };
+  }
   G.$environment={'surge-version':'Egern-compat'};
   if(ctx.request) G.$request={url:String(ctx.request.url||''),method:ctx.request.method||'GET',
                  headers:hdrs(ctx.request.headers),body:reqBody}; else delete G.$request;
   if(ctx.response) G.$response={status:ctx.response.status,headers:hdrs(ctx.response.headers),body:respBody};
   else delete G.$response;
   G.$persistentStore={
-    read:k=>{ try{ const v=ctx.storage.get(k); return v==null?null:v; }catch(e){ return null; } },
+    read:k=>{ try{ const v=ctx.storage.get(k); return v==null?'':v; }catch(e){ return ''; } },
     write:(v,k)=>{ try{ ctx.storage.set(k,String(v)); return true; }catch(e){ return false; } } };
   G.$notification={ post:(t,s,b,opts)=>{
       const text=[t,s,b].filter(Boolean).join(' ');
@@ -60,7 +90,8 @@ async function runOriginal(ctx,entry,hooks){
     (async()=>{
       try{
         const r=typeof req==='string'?{url:req}:(req||{});
-        const opts={headers:r.headers||{},timeout:(r.timeout?r.timeout*1000:30000),
+        // timeout 单位不一: Surge 是秒, 部分脚本传毫秒 (10000); >1000 按毫秒
+        const opts={headers:r.headers||{},timeout:(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):30000),
                     redirect:r['auto-redirect']===false?'manual':'follow'};
         if(r.body!=null) opts.body=typeof r.body==='string'?r.body:JSON.stringify(r.body);
         const fn=ctx.http[method.toLowerCase()]||ctx.http.get;
@@ -93,9 +124,9 @@ function widget(ctx){
     let st=null; try{ st=JSON.parse(ctx.storage.get(k+'_status')||'null'); }catch(e){}
     const ck=ckState(ctx,k);
     if(ck.needRecapture){ need++; lines.push('🔁 '+SWITCHES[k]+' CK失效待重抓'); }
-    else if(st&&st.text){ const first=String(st.text).split('\n')[0].slice(0,40);
-      if(/成功|已签|✅/.test(first)) ok++; else if(/失败|❌|失效/.test(first)) bad++;
-      lines.push(first); }
+    else if(st&&(st.msg||st.text)){ const first=String(st.msg||st.text).split('\n')[0].slice(0,40);
+      if(st.s==='ok'||/成功|已签|✅/.test(first)) ok++; else if(st.s==='cookie'||st.s==='fail'||/失败|❌|失效/.test(first)) bad++;
+      lines.push(SWITCHES[k]+' '+first); }
   }
   const head={type:'stack',direction:'row',alignItems:'center',gap:8,children:[
     {type:'stack',direction:'row',width:18,height:18,borderRadius:5,backgroundColor:'#34C759',children:[{type:'spacer'}]},
@@ -130,11 +161,18 @@ export default async function(ctx){
     try{ ctx.storage.set('paperclip_summary_date',todayStr()); }catch(e){}
   }
 
-  // CK 已抓到且未失效: 抓取直接跳过, 不覆盖不弹通知
+  // CK 已抓到且未失效: 抓取直接跳过, 不覆盖不弹通知。
+  // 按抓取入口分别记时间: 多入口脚本 (高德 replay/联通登录响应/移动多入口等)
+  // 每个入口各抓一次, 先抓到的不挡后抓的; 失效标记之后, 旧入口才允许重抓。
   if(entry.kind==='cookie'){
     const st=ckState(ctx,entry.key);
     const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
-    if(st.captured&&!st.needRecapture&&!force) return undefined;
+    const entryAt=(st.entries&&st.entries[name])||0;
+    if(!force&&entryAt&&(!st.needRecapture||entryAt>(st.at||0))) return undefined;
+    // 旧版只有整体 captured 标记: 微博两段式除外 (须两段齐全才算抓到, 见下方),
+    // 其余按已抓到跳过, 免得升级后把已有 CK 覆盖一遍
+    if(!force&&!entryAt&&!st.entries&&st.captured&&!st.needRecapture
+       &&entry.key!=='weibotalk'&&entry.key!=='mihoyo') return undefined;
   }
 
   let notifyText='';
@@ -148,8 +186,21 @@ export default async function(ctx){
   }
 
   if(entry.kind==='cookie'){
-    if(CK_OK_RE.test(notifyText)){
-      setCkState(ctx,entry.key,{captured:Date.now()});
+    const st=ckState(ctx,entry.key);
+    // 两段式抓取 (微博关注列表+签到 / 米游社角色+签到): 两段齐全才算抓到,
+    // 只抓到一段不打标记免得挡住第二段; 扫描全能王增量补全中也不算抓完
+    const twoStage=entry.key==='weibotalk'||entry.key==='mihoyo';
+    const okText=entry.key==='weibotalk' ? /都已就绪|已获取签到/.test(notifyText)
+      : entry.key==='mihoyo' ? /全部就绪/.test(notifyText)
+      : CK_OK_RE.test(notifyText)&&!/稍后自动补全/.test(notifyText);
+    const failText=/失败|❌|🚫/.test(notifyText);
+    const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
+    // 待重抓/强制重抓时入口跑完且无失败文案也算抓到: token 没变时原脚本静默不发成功通知,
+    // 不这样清标记的话待重抓永远清不掉 (两段式除外, 必须等齐全文案)
+    if(okText||(!twoStage&&(st.needRecapture||force)&&!failText)){
+      const entries=Object.assign({},st.entries||{});
+      entries[name]=Date.now();
+      setCkState(ctx,entry.key,{captured:Date.now(),entries});
     }
     // 抓取脚本可能改写请求/响应, 原样透传
     const v=result.done||{};
@@ -170,17 +221,25 @@ export default async function(ctx){
     return undefined;
   }
 
-  // 签到后判定 CK 失效: 通知文本或状态记录命中失效类文案 -> 标记待重抓并通知老板
+  // 签到后判定 CK 失效 -> 标记待重抓并通知老板。
+  // merge=true 时原脚本只打日志不弹通知, 失效信息只在状态记录里:
+  // 主判定看状态 s==='cookie' (原脚本自己判的 CK 问题), 辅判定看 msg/detail 全文正则。
   if(entry.kind==='checkin'||entry.kind==='manual'){
-    let statusText='';
-    try{ const s=JSON.parse(ctx.storage.get(entry.key+'_status')||'null'); if(s&&s.text) statusText=String(s.text); }catch(e){}
-    if(CK_BAD_RE.test(notifyText+'\n'+statusText)){
-      const st=ckState(ctx,entry.key);
-      if(!st.needRecapture){
-        setCkState(ctx,entry.key,{captured:st.captured||0,needRecapture:true,at:Date.now()});
-        try{ ctx.notify({title:(SWITCHES[entry.key]||name)+' CK 已失效',
-          body:'请打开对应 App 进签到/会员页面一次, 自动重抓新 CK',sound:true,duration:8}); }catch(e){}
-      }
+    let sObj=null,detailText='';
+    try{ sObj=JSON.parse(ctx.storage.get(entry.key+'_status')||'null'); }catch(e){}
+    try{ const d=JSON.parse(ctx.storage.get(entry.key+'_detail')||'null');
+      if(d) detailText=String(d.text||d.msg||''); }catch(e){}
+    const statusText=sObj?String(sObj.msg||sObj.text||''):'';
+    const st=ckState(ctx,entry.key);
+    const hadCk=!!st.captured||(sObj&&sObj.s==='cookie');
+    const bad=hadCk&&!(sObj&&sObj.s==='none')&&(
+      (sObj&&sObj.s==='cookie')||
+      CK_BAD_RE.test(stripGuards(notifyText+'\n'+statusText+'\n'+detailText)));
+    if(bad&&!st.needRecapture){
+      setCkState(ctx,entry.key,{captured:st.captured||0,entries:st.entries||{},
+        needRecapture:true,at:Date.now()});
+      try{ ctx.notify({title:(SWITCHES[entry.key]||name)+' CK 已失效',
+        body:'请打开对应 App 进签到/会员页面一次, 自动重抓新 CK',sound:true,duration:8}); }catch(e){}
     }
   }
   return undefined;
