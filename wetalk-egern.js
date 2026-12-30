@@ -348,7 +348,7 @@ async function wtTask(ctx, shouldNotify = true) {
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
     try {
-      await wtRefreshCK(ctx, ids[i], account, store); // 先保活刷新，失败不拦，交给下面报错判断
+      // 先用已存 CK 签到，成功不刷新（老板定，降低风控）；鉴权错误才刷新重试
       let r;
       try { r = await wtExecute(ctx, ids[i], account, store); }
       catch (e) {
@@ -360,7 +360,7 @@ async function wtTask(ctx, shouldNotify = true) {
       wtSaveDaily(ctx, r.checkin, r.video, r.balance);
       output.push(r.text);
     }
-    catch (e) { output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n自动刷新也失败，请冷启动 WeTalk 并重新进入「我的」页更新 CK`); }
+    catch (e) { if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n自动刷新也失败，请冷启动 WeTalk 并重新进入「我的」页更新 CK`); else output.push(`${account.label || ids[i]}\n网络失败：${wtError(e)}`); }
     if (i + 1 < ids.length) await wtSleep(2000 + Math.floor(Math.random() * 4000));
   }
   if (shouldNotify) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));

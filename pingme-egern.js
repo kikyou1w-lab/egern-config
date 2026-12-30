@@ -357,7 +357,7 @@ async function pmTask(ctx, shouldNotify = true) {
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
     try {
-      await pmRefreshCK(ctx, ids[i], account, store); // 先保活刷新，失败不拦，交给下面报错判断
+      // 先用已存 CK 签到，成功不刷新（老板定，降低风控）；鉴权错误才刷新重试
       let r;
       try { r = await pmExecute(ctx, ids[i], account, store); }
       catch (e) {

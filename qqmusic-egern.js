@@ -624,18 +624,26 @@ async function run() {
         qlog('运行','v' + VERSION + ' · 只领取可领任务 · 间隔 2 秒');
         await pause('本轮启动');
         guard(data);
-        if (stats.first && !today(data.last_refresh_day)) {
-            try {
-                const renew = await refreshKey(data);
-                if (!renew.ok) stats.daily.push('续期未完成，使用当前登录状态查询');
-                else storeDay(data,'last_refresh_day');
-            } catch (e) { problemAt(stats,'续期',e); }
-        }
+        // 先用已存 CK 签到，成功/已签不续期（老板定，降低风控）；凭证失效才续期重试一次
         if (stats.first) {
             try {
                 stats.daily.push(await dailySign(data));
                 storeDay(data,'last_daily');
-            } catch (e) { problemAt(stats,'签到',e); }
+            } catch (e) {
+                const authBad = /登录|失效|过期|401|403|auth|token/i.test(errText(e));
+                if (!authBad) problemAt(stats,'签到',e);
+                else {
+                    try {
+                        const renew = await refreshKey(data);
+                        if (!renew.ok) stats.daily.push('CK 已失效，自动续期也失败，请重开 QQ音乐进入金币签到页一次重新抓 CK');
+                        else {
+                            storeDay(data,'last_refresh_day');
+                            stats.daily.push(await dailySign(data));
+                            storeDay(data,'last_daily');
+                        }
+                    } catch (e2) { problemAt(stats,'续期重试',e2); }
+                }
+            }
         }
         try { await completeAllTasks(data,stats); }
         catch (e) { problemAt(stats,'任务列表',e); }

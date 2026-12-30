@@ -26,20 +26,20 @@ mitm:
 scriptings:
   - http_request:
       name: "爱奇艺抓CK"
-      match: "^https://(serv\\.vip\\.iqiyi\\.com/|act\\.vip\\.iqiyi\\.com/|vip\\.iqiyi\\.com/|passport\\.iqiyi\\.com/)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20261230a"
+      match: "^https://(serv\.vip\.iqiyi\.com/|act\.vip\.iqiyi\.com/|vip\.iqiyi\.com/|passport\.iqiyi\.com/)"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20261230d"
       body_required: false
       timeout: 10
       update_interval: 86400
   - schedule:
       name: "爱奇艺成长值"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20261230a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20261230d"
       timeout: 120
       update_interval: 86400
   - generic:
       name: "爱奇艺成长值-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20261230a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20261230d"
       timeout: 120
       update_interval: 86400
   - generic:

@@ -262,6 +262,48 @@ function pddSaveDaily(gain, status, extra) {
   } catch(_){}
 }
 
+// CK 自动刷新（老板定顺序：先用已存 CK 查状态/打卡，成功不刷新；鉴权失效才刷新重试一次）
+// 刷新接口字段照 MaYIHEI/paperclip 原拼多多脚本：POST api/galilei/refresh/token?pdduid=，
+// 头 accesstoken，体 {access_token}，成功返回 access_token(长度>20)，回存 uid/uin
+async function pddRefreshToken(st) {
+    const now = Date.now();
+    if (st.lastRefreshAttempt && now - st.lastRefreshAttempt < 30*60*1000) return false;
+    st.lastRefreshAttempt = now; pddSave(st);
+    const oldToken = st.token;
+    try {
+        const headers = {
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json;charset=UTF-8",
+            "User-Agent": st.ua || PDD_DEFAULT_UA,
+            "accesstoken": oldToken,
+            "Cookie": pddCookieLine(Object.assign({}, st.apiCookies || {}, st.cookies || {}, { PDDAccessToken: oldToken }))
+        };
+        if (st.antiToken) headers["anti-token"] = st.antiToken;
+        const resp = await CTX.http.post(
+            "https://api.pinduoduo.com/api/galilei/refresh/token?pdduid=" + encodeURIComponent(st.uid || "0"),
+            { headers: headers, body: JSON.stringify({ access_token: oldToken }), timeout: 20000, redirect: "follow" });
+        const body = await resp.text();
+        let json = null; try { json = JSON.parse(body || ""); } catch (e) {}
+        const setCookie = pddHeader(resp.headers, "set-cookie");
+        if (setCookie) {
+            const sm = pddParseCookie(setCookie.replace(/,(?=[^;,=]+?=)/g, ";"));
+            st.apiCookies = st.apiCookies || {}; pddMergeCookies(st.apiCookies, sm);
+        }
+        const nt = json && (json.access_token || (json.result && json.result.access_token));
+        if (!nt || String(nt).length <= 20) { pddLog("CK 自动刷新失败"); return false; }
+        const cur = pddLoad();
+        if (cur.token && cur.token !== oldToken) { Object.assign(st, cur); pddLog("期间已抓到新 CK，不覆盖"); return true; }
+        st.token = String(nt);
+        st.cookies = st.cookies || {}; st.cookies.PDDAccessToken = st.token;
+        const r = (json.result && typeof json.result === "object") ? json.result : json;
+        if (r.uid) st.uid = String(r.uid);
+        if (r.uin) st.uin = String(r.uin);
+        st.lastRefreshAt = now; st.updatedAt = now; pddSave(st);
+        pddLog("CK 自动刷新成功");
+        return true;
+    } catch (e) { pddLog("CK 自动刷新异常：" + pddError(e)); return false; }
+}
+
 async function pddCron() {
     const st = pddLoad();
     if (!st.token && !st.uid) {
@@ -284,8 +326,13 @@ async function pddCron() {
     pddLog("index HTTP=" + indexRes.status + " body=" + String(indexRes.body || "").slice(0, 200));
 
     if (pddIsAuthFail(indexRes.json)) {
-        pddNotify("拼多多 CK 已失效", "请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
-        return;
+        if (await pddRefreshToken(st)) {
+            try { indexRes = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true }); } catch (e) {}
+        }
+        if (pddIsAuthFail(indexRes.json)) {
+            pddNotify("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
+            return;
+        }
     }
     if (!indexRes.json || indexRes.json.success === false) {
         const msg = pddRespMsg(indexRes.json) || ("HTTP " + indexRes.status);
@@ -329,8 +376,28 @@ async function pddCron() {
     pddLog("manual_sign HTTP=" + signRes.status + " body=" + String(signRes.body || "").slice(0, 200));
 
     if (pddIsAuthFail(signRes.json)) {
-        pddNotify("拼多多 CK 已失效", "请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
-        return;
+        let recovered = false;
+        if (await pddRefreshToken(st)) {
+            try {
+                const re = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true });
+                if (re.json && !pddIsAuthFail(re.json)) {
+                    const info = pddAnalyzeIndex(re.json);
+                    if (info.state === "signed") {
+                        pddNotify("今日已打卡", pddSummary(info) || "明日可继续打卡");
+                        pddSaveDaily("今日已打卡", "已打卡", pddSummary(info).replace(/\n/g, " · "));
+                        return;
+                    }
+                    if (info.state === "can") {
+                        signRes = await pddPost(st, "/brand-burberry/bybt_point/manual_sign", { is_draw: false, isPostRisk: true });
+                        recovered = !pddIsAuthFail(signRes.json);
+                    }
+                }
+            } catch (e) { pddLog("刷新后重试异常：" + pddError(e)); }
+        }
+        if (!recovered) {
+            pddNotify("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
+            return;
+        }
     }
     if (!signRes.json || signRes.json.success === false) {
         const msg = pddRespMsg(signRes.json) || ("HTTP " + signRes.status);

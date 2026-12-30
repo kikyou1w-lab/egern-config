@@ -1,6 +1,7 @@
 // 腾讯视频 V力值签到（Egern 版，自己写的接口调用；接口参数参考 MaYIHEI/paperclip 的 tenvideo，MIT 许可证）
 // 用法：装模块、开解密信任证书，打开腾讯视频进会员页一次抓 CK（或微信小程序/Safari 登录 v.qq.com）；
-// 每天 8:25 自动签到领 V力值。vusession 约 2 小时过期，签到前先用 refresh_token 刷新。
+// 每天 8:25 自动签到领 V力值。顺序（老板定）：先用已存 CK 签到，成功/已签不刷新；
+// 鉴权失败才用 refresh_token 刷新 vusession 后重试一次，刷新也失败才提示重抓，降低风控。
 const NAME="腾讯视频",DEF_H=8,DEF_M=25;
 const STATE_KEY="txsp_egern_state_v1",DAILY_KEY="txsp_egern_daily_v1",ATTEMPT_KEY="txsp_egern_attempt_v1";
 const REFRESH_URL="https://pbaccess.video.qq.com/trpc.anywhere_door.account.Account/Refresh?vplatform=5";
@@ -52,38 +53,57 @@ function capture(req){
   if(dirty){st.updatedAt=Date.now();CTX.storage.setJSON(STATE_KEY,st);
     if(!had&&hasCore(st.cookies))notify("CK 获取成功","登录凭证已自动保存，每日自动签到领 V力值");}
 }
-async function run(){
-  const st=load(),ck=st.cookies||{};
+function judge(j){
+  if(j&&j.ret===0&&j.check_in_score!=null)return"ok";
+  if(j&&(j.ret===-2002||/已签|already/i.test(j.err_msg||"")))return"done";
+  const s=JSON.stringify(j||{});
+  if(!j||!Object.keys(j).length||/not login|登录|token|auth|-1009|-10001/i.test(s))return"auth";
+  return"fail";
+}
+async function refresh(st,ck){
   const vuid=ck.vqq_vuserid||ck.v_vuserid||"";
   const vusession=ck.vqq_vusession||ck.v_vusession||"";
   const vurefresh=ck.vqq_refresh_token||ck.v_t_refresh_token||"";
-  if(!vurefresh||!vuid){
-    notify("CK 不完整","缺刷新凭证（旧版抓的 CK 不够）\n请更新模块后打开腾讯视频 → 会员页一次重新抓 CK，再点手动版验证");return;}
-  // 1) 先刷新 vusession（约 2 小时过期），新值滚动保存
+  if(!vurefresh||!vuid)return null;
   const rf=await reqJSON("POST",REFRESH_URL,ckLine(ck),
-    {vuid:Number(vuid)||vuid,vusession:vusession,vurefresh:vurefresh});
+    {vuid:String(vuid),vusession:vusession,vurefresh:vurefresh});
   const rdata=(rf.json&&(rf.json.data||rf.json))||{};
-  const newVusession=rdata.vusession;
-  if(!newVusession){
-    notify("刷新登录态失败","请打开腾讯视频会员页一次重新抓 CK，必要时手动签到\n返回："+JSON.stringify(rf.json||{}).slice(0,160));return;}
-  ck.vqq_vusession=newVusession;ck.v_vusession=newVusession;
+  if(!rdata.vusession)return rf;
+  ck.vqq_vusession=rdata.vusession;ck.v_vusession=rdata.vusession;
   const newRefresh=rdata.vurefresh||rdata.refresh_token;
   if(newRefresh){ck.vqq_refresh_token=newRefresh;ck.v_t_refresh_token=newRefresh;}
   if(rf.setCookie){const sm=parseCk(rf.setCookie.replace(/,(?=[^;,=]+?=)/g,";"));
     FIELDS.forEach(k=>{if(sm[k])ck[k]=sm[k];});}
   st.cookies=ck;st.updatedAt=Date.now();CTX.storage.setJSON(STATE_KEY,st);
-  // 2) CheckIn 签到
-  const res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
-  const j=res.json||{},s=JSON.stringify(j);
-  if(j.ret===0&&j.check_in_score!=null){
+  return rf;
+}
+async function run(){
+  const st=load(),ck=st.cookies||{};
+  if(!Object.keys(ck).length){
+    notify("未获取到 CK","请打开腾讯视频 → 会员页一次，自动获取登录凭证");return;}
+  // 1) 先用已存 CK 签到，成功/已签不刷新（老板定，降低风控）
+  let res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
+  let j=res.json||{},verdict=judge(j);
+  // 2) 只有鉴权失败才自动刷新一次再重试
+  if(verdict==="auth"){
+    const rf=await refresh(st,ck);
+    if(!rf){
+      notify("CK 不完整","缺刷新凭证（旧版抓的 CK 不够）\n请打开腾讯视频 → 会员页一次重新抓 CK，再点手动版验证");return;}
+    if(!(rf.json&&((rf.json.data||rf.json).vusession))){
+      notify("刷新登录态失败","自动刷新也失败，请打开腾讯视频会员页一次重新抓 CK，必要时手动签到\n返回："+JSON.stringify(rf.json||{}).slice(0,160));return;}
+    res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
+    j=res.json||{};verdict=judge(j);
+  }
+  const s=JSON.stringify(j);
+  if(verdict==="ok"){
     const gain="V力值 +"+j.check_in_score;
     notify("签到成功",gain);saveDaily(gain,"签到成功","");
-  }else if(j.ret===-2002||/已签|already/i.test(j.err_msg||"")){
+  }else if(verdict==="done"){
     notify("今日已签到","今日已签到");saveDaily("今日已签到","已签到","");
-  }else if(/not login|登录|token|auth|-1009|-10001/i.test(s)){
-    notify("CK 已失效","签到鉴权失败，请打开腾讯视频会员页一次重新抓 CK\n返回："+s.slice(0,160));
+  }else if(verdict==="auth"){
+    notify("CK 已失效","自动刷新后仍鉴权失败，请打开腾讯视频会员页一次重新抓 CK\n返回："+s.slice(0,160));
   }else{
-    notify("签到失败","可能需滑块验证或登录态失效\n请打开腾讯视频会员页一次，必要时手动签到\n返回："+s.slice(0,160));
+    notify("签到失败","可能需滑块验证\n请打开腾讯视频会员页一次，必要时手动签到\n返回："+s.slice(0,160));
   }
 }
 export default async function(ctx){CTX=ctx;
