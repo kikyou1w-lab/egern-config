@@ -27,19 +27,19 @@ scriptings:
   - http_request:
       name: "腾讯视频抓CK"
       match: "^https://(pbaccess\\.video\\.qq\\.com/|vip\\.video\\.qq\\.com/|access\\.video\\.qq\\.com/|v\\.qq\\.com/)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230e"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261231a"
       body_required: false
-      timeout: 10
+      timeout: 60
       update_interval: 86400
   - schedule:
       name: "腾讯视频签到"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230e"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261231a"
       timeout: 120
       update_interval: 86400
   - generic:
       name: "腾讯视频签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230e"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261231a"
       timeout: 120
       update_interval: 86400
   - generic:
