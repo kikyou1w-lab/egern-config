@@ -375,14 +375,23 @@ function pddToday() {
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
+function pddCronDue() {
+  const st=pddSignTime(); const n=new Date();
+  if (n.getHours()*60+n.getMinutes() < st.h*60+st.m) return false;
+  const today=pddToday();
+  try { const d=CTX.storage.getJSON('pdddk_egern_daily_v1'); if (d && d.date===today) return false; } catch(_){}
+  try { const a=CTX.storage.getJSON('pdddk_egern_attempt_v1'); if (a && a.ts && n.getTime()-a.ts < 30*60*1000) return false; } catch(_){}
+  try { CTX.storage.setJSON('pdddk_egern_attempt_v1',{ts:n.getTime(),date:today}); } catch(_){}
+  return true;
+}
+
 export default async function (ctx) {
     CTX = ctx;
     if (ctx.request) {
         try { pddCaptureRequest(ctx.request); } catch (e) { pddLog("hook 异常：" + pddError(e)); }
         return undefined;
     }
-    if (ctx.cron) { const st=pddSignTime(); const n=new Date();
-      if (n.getHours()!==st.h || n.getMinutes()!==st.m) return undefined; }
+    if (ctx.cron && !pddCronDue()) return undefined;
     try { await pddCron(); }
     catch (e) { pddLog("cron 异常：" + pddError(e)); pddNotify("打卡异常", pddError(e)); }
     return undefined;

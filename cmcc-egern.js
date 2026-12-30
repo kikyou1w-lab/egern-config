@@ -775,6 +775,17 @@ function cmccSaveDaily(gain,status,extra,acc,phone){
 }
 
 
+function cmccCronDue(){
+  var st=cmccSignTime();var n=new Date();
+  if(n.getHours()*60+n.getMinutes()<st.h*60+st.m)return false;
+  var z=function(x){return String(x).padStart(2,'0');};
+  var today=n.getFullYear()+'-'+z(n.getMonth()+1)+'-'+z(n.getDate());
+  try{var d=CTX.storage.getJSON('cmcc_egern_daily_v1');if(d&&d.date===today)return false;}catch(e){}
+  try{var a=CTX.storage.getJSON('cmcc_egern_attempt_v1');if(a&&a.ts&&n.getTime()-a.ts<30*60*1000)return false;}catch(e){}
+  try{CTX.storage.setJSON('cmcc_egern_attempt_v1',{ts:n.getTime(),date:today});}catch(e){}
+  return true;
+}
+
 async function cmccTask() {
     var st = cmccLoad();
     cmccEnsureBase(st);
@@ -914,7 +925,7 @@ export default async function(ctx){
     if(text)return{body:text};
     return undefined;
   }
-  if(ctx.cron){var _st=cmccSignTime();var _n=new Date();if(_n.getHours()!==_st.h||_n.getMinutes()!==_st.m)return undefined;}
+  if(ctx.cron&&!cmccCronDue())return undefined;
   try{await cmccTask();}
   catch(err){const msg=cmccError(err);cmccLog("任务失败："+msg);
     if(/CK|登录|会话|sid|风控|模板|App/.test(msg))cmccNotify("CK 已失效，请重新获取",msg+"\n请打开中国移动 App → 我的 → 签到有礼 进入签到页一次");
