@@ -44,7 +44,7 @@ function todayStr(){ const d=new Date(),z=n=>String(n).padStart(2,'0');
   return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()); }
 
 async function runOriginal(ctx,entry,hooks){
-  const resp=await ctx.http.get(entry.url,{timeout:30000,redirect:'follow'});
+  const resp=await ctx.http.get(entry.url,{timeout:60000,redirect:'follow'});
   const code=await resp.text();
   if(!code||code.length<50) throw new Error('拉取原脚本失败 HTTP '+resp.status);
   let doneVal, doneResolve;
@@ -93,7 +93,7 @@ async function runOriginal(ctx,entry,hooks){
       try{
         const r=typeof req==='string'?{url:req}:(req||{});
         // timeout 单位不一: Surge 是秒, 部分脚本传毫秒 (10000); >1000 按毫秒
-        const opts={headers:r.headers||{},timeout:(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):30000),
+        const opts={headers:r.headers||{},timeout:(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):60000),
                     redirect:r['auto-redirect']===false?'manual':'follow'};
         if(r.body!=null) opts.body=typeof r.body==='string'?r.body:JSON.stringify(r.body);
         const fn=ctx.http[method.toLowerCase()]||ctx.http.get;
@@ -109,7 +109,7 @@ async function runOriginal(ctx,entry,hooks){
                   head:(req,cb)=>send('HEAD',req,cb), patch:(req,cb)=>send('PATCH',req,cb) };
   G.$done=v=>{ doneVal=v||{}; doneResolve(doneVal); };
   // 原脚本为顶层语句 + 异步回调, eval 后等 $done; 超时按入口类型兜底
-  const timeoutMs=(entry.kind==='cookie'||entry.kind==='report')?25000:280000;
+  const timeoutMs=(entry.kind==='cookie'||entry.kind==='report')?55000:590000;
   let timer; const timeoutPromise=new Promise(r=>{ timer=setTimeout(()=>r({__timeout:true}),timeoutMs); });
   (0,eval)(code);
   const v=await Promise.race([donePromise,timeoutPromise]);
