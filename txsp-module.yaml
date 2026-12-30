@@ -1,0 +1,51 @@
+name: "腾讯视频签到"
+description: "打开腾讯视频进会员页自动抓 CK，每天 8:25 自动签到领 V力值，错过自动补跑，结果弹通知。需要开启解密（MITM）并装好证书。"
+author: "kikyou1w-lab"
+icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/29/bd/0e/29bd0e64-5b83-4e5d-e3ca-bc01b4381cbb/AppIcon-0-0-1x_U007epad-0-1-0-0-sRGB-85-220.png/512x512bb.jpg"
+compat_arguments:
+  签到小时: 8
+  签到分钟: 25
+compat_arguments_desc: "签到小时：每天几点签到，填 0-23 的数字，默认 8；签到分钟：每天几分签到，填 0-59 的数字，默认 25（即 08:25）。在模块设置的环境变量里填同名键即可改时间，不填用默认值。"
+env_schema:
+  签到小时:
+    name: 签到小时
+    description: "每天几点签到，填 0-23 的数字，默认 8"
+    default_value: "8"
+  签到分钟:
+    name: 签到分钟
+    description: "每天几分签到，填 0-59 的数字，默认 25（即 08:25）"
+    default_value: "25"
+
+mitm:
+  hostnames:
+    - "vip.video.qq.com"
+    - "access.video.qq.com"
+    - "v.qq.com"
+
+scriptings:
+  - http_request:
+      name: "腾讯视频抓CK"
+      match: "^https://(vip\\.video\\.qq\\.com/|access\\.video\\.qq\\.com/|v\\.qq\\.com/)"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230a"
+      body_required: false
+      timeout: 10
+      update_interval: 86400
+  - schedule:
+      name: "腾讯视频签到"
+      cron: "* * * * *"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230a"
+      timeout: 120
+      update_interval: 86400
+  - generic:
+      name: "腾讯视频签到-手动"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-egern.js?v=20261230a"
+      timeout: 120
+      update_interval: 86400
+  - generic:
+      name: "腾讯视频今日签到"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txsp-widget.js?v=20261230a"
+      timeout: 20
+      update_interval: 86400
+
+widgets:
+  - name: "腾讯视频今日签到"
