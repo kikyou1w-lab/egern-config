@@ -1,5 +1,5 @@
 name: "拼多多打卡"
-description: "移植自 ZenmoFeiShi/Qx 的拼多多打卡圈X脚本 v1.0.0（2026-12-19版）：打开拼多多进百亿补贴会员打卡页自动抓 CK，每天 8:18 自动打卡，抽奖日跳过不抽，结果弹通知。需要开启解密（MITM）并装好证书。"
+description: "移植自 ZenmoFeiShi/Qx 的拼多多打卡圈X脚本 v1.2.0（2026-12-21版）：打开拼多多进百亿补贴会员打卡页自动抓 CK，每天 8:18 自动打卡+消费券自动点亮，抽奖日跳过不抽，结果弹通知。需要开启解密（MITM）并装好证书。"
 author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
 icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/00/d3/aa/00d3aa9c-1fea-f0e3-ed78-35281d186f82/AppIcon-0-0-1x_U007emarketing-0-8-0-0-85-220.png/512x512bb.jpg"
 compat_arguments:
@@ -27,21 +27,21 @@ scriptings:
   - http_request:
       name: "拼多多抓CK"
       match: "^https://(m\\.pinduoduo\\.net/|api\\.pinduoduo\\.com/api/|mobile\\.yangkeduo\\.com/)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261231b"
       body_required: false
       timeout: 10
       update_interval: 3600
-  # schedule/manual timeout 120s 为外层强杀线；脚本内部总时限 100s、单请求（含读体）15s，先于强杀收尾
+  # schedule/manual timeout 300s 为外层强杀线（点亮浏览最长等55s）；脚本内部总时限 260s、单请求（含读体）15s，先于强杀收尾
   - schedule:
       name: "拼多多打卡"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261231a"
-      timeout: 120
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261231b"
+      timeout: 300
       update_interval: 3600
   - generic:
       name: "拼多多打卡-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261231a"
-      timeout: 120
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20261231b"
+      timeout: 300
       update_interval: 3600
   - generic:
       name: "拼多多今日打卡"

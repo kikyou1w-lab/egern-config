@@ -67,11 +67,19 @@ async function runOriginal(ctx,entry,hooks,name){
   // 与模块 timeout 60 秒叠满, 网慢就被终止。改: 拉取限时 15 秒 + 成功后存缓存,
   // 拉不到/超时用上次缓存原样跑, 抓 CK 不再被拉脚本拖死。
   const cacheKey='paperclip_script_cache_'+entry.key+'_'+entry.kind;
+  const cacheAtKey=cacheKey+'_at';
+  const CACHE_TTL_MS=24*3600*1000; // 缓存过期刷新: 抓凭证/汇总缓存存满24小时重拉上游, 拉不到用旧缓存不挂
   let code='';
   // 抓取类缓存优先: 2026-12-31 网易云 Cookie 抓成功后又超时, 根因之一是每次抓取都联网
   // 拉原脚本, App 一串请求触发多个抓取实例叠着等网络。已有缓存直接用缓存跑, 不联网;
   // 没缓存才拉, 拉取限时 10 秒。签到类仍联网拉最新版, 拉不到用缓存。
-  if(entry.kind==='cookie'||entry.kind==='summary'||entry.kind==='summary_manual'||entry.kind==='report'||name==='QQ 音乐定时金币'||name==='QQ 音乐红包雨'){ try{ code=ctx.storage.get(cacheKey)||''; }catch(e){} }
+  const cacheFirst=entry.kind==='cookie'||entry.kind==='summary'||entry.kind==='summary_manual'||entry.kind==='report'||name==='QQ 音乐定时金币'||name==='QQ 音乐红包雨';
+  if(cacheFirst){ try{
+    const cached=ctx.storage.get(cacheKey)||'';
+    const cachedAt=Number(ctx.storage.get(cacheAtKey)||0);
+    // 未过期才直接用缓存; 过期/无时间戳(旧缓存)走下面重拉, 拉失败再回退旧缓存
+    if(cached&&cached.length>=50&&cachedAt&&Date.now()-cachedAt<CACHE_TTL_MS) code=cached;
+  }catch(e){} }
   if(!code||code.length<50){
     try{
       code=await Promise.race([
@@ -79,7 +87,7 @@ async function runOriginal(ctx,entry,hooks,name){
           if(resp.status>=400) throw new Error('拉取原脚本 HTTP '+resp.status); return await resp.text(); })(),
         new Promise((_,rej)=>setTimeout(()=>rej(new Error('拉取原脚本超时')),12000))
       ]);
-      if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); }catch(e){} }
+      if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); ctx.storage.set(cacheAtKey,String(Date.now())); }catch(e){} }
     }catch(e){ code=''; }
   }
   if(!code||code.length<50){
@@ -228,13 +236,6 @@ export default async function(ctx){
   // CK 已抓到且未失效: 抓取直接跳过, 不覆盖不弹通知。
   // 按抓取入口分别记时间: 多入口脚本 (高德 replay/联通登录响应/移动多入口等)
   // 每个入口各抓一次, 先抓到的不挡后抓的; 失效标记之后, 旧入口才允许重抓。
-  if(result.done&&result.done.__timeout){
-    console.log('[paperclip] '+name+' 内部预算超时收尾');
-    if(entry.kind==='checkin'||entry.kind==='manual'){
-      try{ ctx.storage.set(entry.key+'_status',JSON.stringify({s:'fail',msg:'内部预算超时,未完成',t:Date.now()})); }catch(e){}
-    }
-    if(entry.kind==='cookie'){ clearLock(); return undefined; }
-  }
   if(entry.kind==='cookie'){
     const st=ckState(ctx,entry.key);
     const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
@@ -285,6 +286,13 @@ export default async function(ctx){
     return undefined;
   }
 
+  if(result.done&&result.done.__timeout){
+    console.log('[paperclip] '+name+' 内部预算超时收尾');
+    if(entry.kind==='checkin'||entry.kind==='manual'){
+      try{ ctx.storage.set(entry.key+'_status',JSON.stringify({s:'fail',msg:'内部预算超时,未完成',t:Date.now()})); }catch(e){}
+    }
+    if(entry.kind==='cookie'){ clearLock(); return undefined; }
+  }
   if(entry.kind==='cookie'){
     const st=ckState(ctx,entry.key);
     // 两段式抓取 (微博关注列表+签到 / 米游社角色+签到): 两段齐全才算抓到,
