@@ -85,6 +85,48 @@ const PM_DAILY = 'pingme_egern_daily_v1'; // 小组件读：当天累计奖励
 const PM_SECRET = '0fOiukQq7jXZV2GRi9LGlO';
 const PM_HOST = 'https://api.pingmeapp.net/app/';
 const PM_VIDEO_COUNT = 5;
+// 收尾时限（2026-12-31 修超时）：单次请求（含读 body）最多 15 秒，整轮（含随机门等待）
+// 最多 540 秒，都先于模块 timeout（600 秒）收尾并落账/通知；ctx.http 的 timeout 选项
+// 不保证被平台兑现，必须自己 race。原逻辑随机门最长睡 375 秒 + 视频间隔最长 188 秒 +
+// 9 个请求各 30 秒且 resp.text() 无上限，叠加鉴权重试整轮重跑，必然冲破模块时限被强杀，
+// 强杀时通知和今日记录都来不及写。
+const PM_REQ_TIMEOUT_MS = 15000;
+const PM_TASK_DEADLINE_MS = 540000;
+const PM_CAPTURE_TIMEOUT_MS = 6000; // 抓 CK/存邀请码模块 timeout 10 秒，读 body 先于它收尾
+const PM_LOCK_KEY = 'pingme_egern_lock_v1';
+const PM_LOCK_STALE_MS = 600000; // 超过视为上轮被强杀的残留锁，自动接管
+const PM_RUN_STATE = 'pingme_egern_run_state_v1'; // 节流状态：今日轮次/成败时间/鉴权静默
+let PM_DEADLINE_AT = 0;
+let PM_DEADLINE_HIT = false;
+let PM_ZOMBIE = false; // race 超时放弃了底层请求时置位，收尾不放锁防叠跑
+function pmRemainingMs() { return PM_DEADLINE_AT ? PM_DEADLINE_AT - Date.now() : Infinity; }
+function pmRace(promise, ms, label) {
+  let timer = null;
+  const timeout = new Promise((_, rej) => {
+    timer = setTimeout(() => { PM_ZOMBIE = true; rej(new Error(label + '超时（' + Math.max(1, Math.round(ms / 1000)) + '秒），提前收尾')); }, ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).then(
+    v => { if (timer) clearTimeout(timer); return v; },
+    e => { if (timer) clearTimeout(timer); throw e; });
+}
+// 运行锁：cron 与手动入口共用，防叠跑（原逻辑无锁，手动可与 cron 同时刷视频/重复记账）。
+// storage 非原子操作，属尽力而为；锁带时间戳，残留锁过期自动接管，不会永久锁死。
+function pmAcquireLock(ctx) {
+  const now = Date.now();
+  try {
+    const cur = ctx.storage.getJSON(PM_LOCK_KEY);
+    if (cur && cur.ts && now - Number(cur.ts) < PM_LOCK_STALE_MS) return null;
+    const token = now + '-' + Math.random().toString(36).slice(2, 10);
+    ctx.storage.setJSON(PM_LOCK_KEY, { ts: now, token });
+    return token;
+  } catch (_) { return 'nolock-' + now; }
+}
+function pmReleaseLock(ctx, token) {
+  try {
+    const cur = ctx.storage.getJSON(PM_LOCK_KEY);
+    if (cur && cur.token === token) ctx.storage.setJSON(PM_LOCK_KEY, { ts: 0, token: '' });
+  } catch (_) {}
+}
 
 function pmDecode(value) {
   try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); }
@@ -149,6 +191,12 @@ function pmLoad(ctx) {
 }
 function pmSave(ctx, store) { ctx.storage.setJSON(PM_STORE, store); }
 function pmSleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+// 睡眠不许吃掉收尾预算：最多睡到离总时限还剩 reserveMs 为止
+function pmSleepCapped(ms, reserveMs) {
+  const left = pmRemainingMs() - (reserveMs || 30000);
+  if (!(left > 0)) return Promise.resolve();
+  return pmSleep(Math.min(ms, left));
+}
 function pmAccountId(raw) { return MD5((raw.callpin || '') + '|' + (raw.uniquedeviceid || '')).slice(0, 12); }
 function pmAmount(result, fallback) {
   if (result && result.bonus !== undefined) return result.bonus;
@@ -160,12 +208,18 @@ function pmAmount(result, fallback) {
 async function pmRequest(ctx, account, path, extra) {
   const p = pmSigned(account, extra);
   const query = Object.keys(p).map(k => `${encodeURIComponent(k)}=${encodeURIComponent(p[k])}`).join('&');
-  const options = { headers: pmHeaders(account), timeout: 30000, redirect: 'follow' };
+  // 单请求预算取 15 秒与整轮剩余的较小值，请求和读 body 共用同一预算（含 text 限时）
+  const budget = Math.min(PM_REQ_TIMEOUT_MS, pmRemainingMs() - 5000); // 预留5秒给落账/通知
+  if (!(budget > 1000)) { PM_DEADLINE_HIT = true; throw new Error('任务总时限已到，提前收尾'); }
+  const started = Date.now();
+  const options = { headers: pmHeaders(account), timeout: budget, redirect: 'follow' };
   // 圈X版默认走 Proxy 策略、被拒(100008)切直连；Egern 没有同名策略，
   // 这里默认不指定 policy（跟随 Egern 规则分流），被拒后切 DIRECT 直连并记住。
   if (account.policy === 'direct') options.policy = 'DIRECT';
-  const resp = await ctx.http.get(PM_HOST + path + '?' + query, options);
-  const text = await resp.text();
+  const resp = await pmRace(ctx.http.get(PM_HOST + path + '?' + query, options), budget, '请求');
+  const left = budget - (Date.now() - started);
+  if (!(left > 0)) { PM_DEADLINE_HIT = true; throw new Error('读响应超时，提前收尾'); }
+  const text = await pmRace(resp.text(), left, '读响应');
   let obj;
   try { obj = JSON.parse(text || '{}'); } catch (_) { throw new Error(`HTTP ${resp.status}，响应不是 JSON`); }
   if (resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
@@ -177,20 +231,25 @@ async function pmRequest(ctx, account, path, extra) {
   return obj.result !== undefined ? obj.result : obj;
 }
 
+function pmSavePolicy(ctx, id, policy) {
+  // 只回写 policy 一个字段：任务跑动期间抓 CK 脚本可能已更新账号，整表回写会把新 CK 冲掉
+  try {
+    const fresh = pmLoad(ctx);
+    if (fresh[id]) { fresh[id].policy = policy; pmSave(ctx, fresh); }
+  } catch (_) {}
+}
 async function pmBalance(ctx, id, account, store) {
   if (account.policy) return pmRequest(ctx, account, 'queryBalanceAndBonus');
   try {
     const result = await pmRequest(ctx, account, 'queryBalanceAndBonus');
     account.policy = 'rules';
-    store[id].policy = 'rules';
-    pmSave(ctx, store);
+    pmSavePolicy(ctx, id, 'rules');
     return result;
   } catch (e) {
     if (e.code !== 100008) throw e;
     account.policy = 'direct';
     const result = await pmRequest(ctx, account, 'queryBalanceAndBonus');
-    store[id].policy = 'direct';
-    pmSave(ctx, store);
+    pmSavePolicy(ctx, id, 'direct');
     return result;
   }
 }
@@ -227,8 +286,14 @@ async function pmRefreshCK(ctx, id, account, store) {
     const result = await pmRequest(ctx, account, 'getProfile');
     pmMergeRefreshFields(account, result);
     account.updatedAt = Date.now();
-    store[id] = account;
-    pmSave(ctx, store);
+    // 合并回最新存储而不是整表回写，避免冲掉任务期间抓到的新 CK
+    const fresh = pmLoad(ctx);
+    if (fresh[id]) {
+      Object.keys(account.raw).forEach(k => { fresh[id].raw[k] = account.raw[k]; });
+      fresh[id].updatedAt = account.updatedAt;
+      if (account.policy) fresh[id].policy = account.policy;
+      pmSave(ctx, fresh);
+    }
     console.log('[pingme] CK 自动刷新成功：' + (account.label || id));
     return true;
   } catch (e) {
@@ -242,29 +307,52 @@ function pmToday() {
   const z = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
 }
-function pmRecordDaily(ctx, checkinCoins, videoCoins, balance) {
-  // 同一天多次跑累计，跨天重置；小组件 pingme-widget.js 读同一 key
+function pmDailyLoad(ctx) {
   const today = pmToday();
   let daily = null;
   try { daily = ctx.storage.getJSON(PM_DAILY); } catch (_) {}
   if (!daily || daily.date !== today) {
     daily = { date: today, checkin: 0, video: 0, total: 0, balance: null, updatedAt: '' };
   }
+  return daily;
+}
+function pmRecordDaily(ctx, checkinCoins, videoCoins, balance) {
+  // 同一天多次跑累计，跨天重置；小组件 pingme-widget.js 读同一 key（新增字段只增不改，小组件兼容）
+  const daily = pmDailyLoad(ctx);
   daily.checkin = Number(daily.checkin || 0) + (Number(checkinCoins) || 0);
   daily.video = Number(daily.video || 0) + (Number(videoCoins) || 0);
   daily.total = daily.checkin + daily.video;
   if (balance !== undefined && balance !== null && !isNaN(Number(balance))) daily.balance = Number(balance);
   const d = new Date();
   const z = n => String(n).padStart(2, '0');
-  daily.updatedAt = `${today} ${z(d.getHours())}:${z(d.getMinutes())}`;
+  daily.updatedAt = `${daily.date} ${z(d.getHours())}:${z(d.getMinutes())}`;
   try { ctx.storage.setJSON(PM_DAILY, daily); } catch (_) {}
   return daily;
 }
+// 节流状态（与小组件日记录分开存，互不干扰）：
+// cronRuns=今日已完成的随机轮次（上限3）；lastDoneAt=上轮完成时间（cron 两轮至少隔45分钟）；
+// lastSuccessAt=上次成功时间（手动10分钟内不重复刷）；lastFailAt=上次失败时间（cron 失败后30分钟内不重试）；
+// authBlockedUntil=鉴权刷新失败后的静默截止（cron 静默2小时，手动可立即重试，如刚重抓 CK）。
+function pmRunStateLoad(ctx) {
+  const today = pmToday();
+  let st = null;
+  try { st = ctx.storage.getJSON(PM_RUN_STATE); } catch (_) {}
+  if (!st || st.date !== today) {
+    st = { date: today, cronRuns: 0, lastDoneAt: 0, lastSuccessAt: 0, lastFailAt: 0, authBlockedUntil: 0, exhaustedAt: 0 };
+  }
+  return st;
+}
+function pmRunStateSave(ctx, st) { try { ctx.storage.setJSON(PM_RUN_STATE, st); } catch (_) {} }
 
 async function pmExecute(ctx, id, account, store) {
   const label = account.label || id;
   const messages = [];
+  // progress=本轮已领到的奖励；中途失败也把已领部分交回去落账，不再整轮作废（原逻辑最后一查
+  // 余额挂住/失败时，已成功的签到和视频全部丢失且不记账，下轮还会重复刷）。
+  const progress = { checkin: 0, video: 0, balance: null, exhausted: false };
   const before = await pmBalance(ctx, id, account, store);
+  progress.balance = before.balance;
+  progress.exhausted = !before.isallowcheckin && before.isallowvideobonus === false;
   messages.push(`出口：${account.policy === 'direct' ? '直连' : '规则分流'}`);
   messages.push(`余额：${before.balance} Coins`);
   let checkinCoins = 0;
@@ -272,43 +360,69 @@ async function pmExecute(ctx, id, account, store) {
     try {
       const result = await pmRequest(ctx, account, 'checkIn');
       checkinCoins = Number(pmAmount(result, before.checkinbonus)) || 0;
+      progress.checkin = checkinCoins;
       messages.push(`签到：成功，+${checkinCoins} Coins`);
-    } catch (e) { messages.push(`签到：${pmError(e)}`); }
+    } catch (e) {
+      if (pmIsAuthError(e)) { e.pmProgress = progress; throw e; } // 交上层刷新重试，不在失效 CK 上继续刷视频
+      messages.push(`签到：${pmError(e)}`);
+    }
   } else messages.push(`签到：${before.notallowcheckinreason || '今日已完成'}`);
   let videoOK = 0;
   let videoCoins = 0;
   if (before.isallowvideobonus === false) {
     messages.push(`视频：${before.notallowvideobonusreason || '当前不可领取，跳过无效请求'}`);
   } else for (let i = 1; i <= PM_VIDEO_COUNT; i++) {
+    if (pmRemainingMs() < 45000) { messages.push(`视频：接近任务时限，提前收尾（已完成 ${videoOK}/5）`); PM_DEADLINE_HIT = true; break; }
     try {
       const result = await pmRequest(ctx, account, 'videoBonus');
       const amount = Number(pmAmount(result, before.videobonus)) || 0;
       videoOK++;
       videoCoins += amount;
+      progress.video = videoCoins;
       messages.push(`视频 ${i}/5：+${amount} Coins`);
     } catch (e) {
+      if (pmIsAuthError(e)) { e.pmProgress = progress; throw e; }
       messages.push(`视频 ${i}/5：${pmError(e)}`);
       break;
     }
-    if (i < PM_VIDEO_COUNT) await pmSleep(18000 + Math.floor(Math.random() * 29000)); // 视频间隔18~47秒随机
+    if (i < PM_VIDEO_COUNT) await pmSleepCapped(18000 + Math.floor(Math.random() * 29000), 45000); // 视频间隔18~47秒随机，不吃收尾预算
   }
   messages.push(`视频合计：成功 ${videoOK}/5，+${videoCoins.toFixed(4)} Coins`);
   const code = ctx.storage.get(PM_INVITER) || '';
-  if (before.canSetInviter && code) {
+  if (before.canSetInviter && code && pmRemainingMs() > 30000) {
     try { await pmRequest(ctx, account, 'setInviter', { inviteCode: code }); messages.push('邀请码：回填成功'); }
     catch (e) { messages.push(`邀请码：${pmError(e)}`); }
   }
-  const after = await pmRequest(ctx, account, 'queryBalanceAndBonus');
-  const delta = Number(after.balance) - Number(before.balance);
-  messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
-  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
+  // 最后一查余额只是锦上添花：失败/超时用期初余额+已领奖励估算，绝不拖垮整轮落账
+  let finalBalance = Number(before.balance) + checkinCoins + videoCoins;
+  if (pmRemainingMs() > 8000) {
+    try {
+      const after = await pmRequest(ctx, account, 'queryBalanceAndBonus');
+      finalBalance = after.balance;
+      const delta = Number(after.balance) - Number(before.balance);
+      messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
+    } catch (e) {
+      messages.push(`最新余额：查询失败（${pmError(e)}），按已领奖励估算 ${finalBalance.toFixed(4)} Coins`);
+    }
+  } else {
+    PM_DEADLINE_HIT = true;
+    messages.push(`最新余额：接近任务时限未查询，按已领奖励估算 ${finalBalance.toFixed(4)} Coins`);
+  }
+  progress.balance = finalBalance;
+  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: finalBalance, exhausted: progress.exhausted };
 }
 
 // 随机签到（2026-12-25 老板要求：每天3次、随机时间、每天不重样）：
 // 每天第一次触发时生成当天3个随机时间点存本地（真随机，每天都不一样），
 // cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
 // 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
+// 2026-12-31 节流修正：①随机等待由最长375秒缩到5~65秒，不再吃掉整轮时限；
+// ②到点先「认领」不直接记完成，任务真正跑完才记完成，被强杀/被节流延后时下个 cron
+// 还能补跑这一轮（原逻辑先记完成再睡375秒，被杀就白白丢一轮）；
+// ③晚间中途生成计划时按剩余时段缩减轮次（剩<2小时只跑1轮、<4小时跑2轮），
+// 不再把3轮挤进深夜半小时连刷；窗口结束后不再补跑当天轮次。
 const PM_PLAN = 'pingme_egern_random_plan_v1';
+const PM_WINDOW_END_MIN = 1415; // 窗口结束 23:35（分钟）
 function pmRandomGatePlan(now, ctx) {
   const z = n => String(n).padStart(2, '0');
   const date = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
@@ -316,73 +430,139 @@ function pmRandomGatePlan(now, ctx) {
   let start = 380; // 窗口开始（分钟），可由模块参数签到小时/分钟改
   try { const h=parseInt(ctx&&ctx.env&&ctx.env['签到小时'],10), m=parseInt(ctx&&ctx.env&&ctx.env['签到分钟'],10);
     if (h>=0&&h<=23&&m>=0&&m<=59) start=h*60+m; } catch(_){}
-  const end = 1415; // 窗口结束（分钟）
-  if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开3次
-  const seg = (end - start) / 3;
+  const end = PM_WINDOW_END_MIN;
+  start = Math.min(start, end - 90); // 参数填到深夜也不让窗口倒挂
+  if (nowMin > start) start = nowMin + 3; // 中途装上/开机：从现在起摊开
+  const remaining = end - start;
+  const slots = remaining >= 240 ? 3 : (remaining >= 120 ? 2 : 1);
+  const seg = remaining / slots;
   const times = [];
-  for (let i = 0; i < 3; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
-  return { date, times, done: times.map(() => false) };
+  for (let i = 0; i < slots; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
+  return { date, times, done: times.map(() => false), claimed: times.map(() => 0) };
 }
+// 返回认领到的轮次下标；-1=没到点/今日已跑完/窗口已过（静默退出）；-2=随机门异常，直接执行不漏签
 async function pmRandomGate(ctx) {
   try {
     const now = new Date();
     const z = n => String(n).padStart(2, '0');
     const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    if (nowMin > PM_WINDOW_END_MIN) return -1; // 窗口已过，今天不再补跑，避免深夜连刷
     let plan = null;
     try { plan = ctx.storage.getJSON(PM_PLAN); } catch (_) {}
-    if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 3) {
+    if (!plan || plan.date !== today || !Array.isArray(plan.times) || !plan.times.length || plan.times.length > 3) {
       plan = pmRandomGatePlan(now, ctx);
       ctx.storage.setJSON(PM_PLAN, plan);
       console.log('[pingme] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
     }
-    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    if (!Array.isArray(plan.done)) plan.done = plan.times.map(() => false);
+    if (!Array.isArray(plan.claimed)) plan.claimed = plan.times.map(() => 0);
     const idx = plan.done.findIndex(d => !d);
-    if (idx < 0 || plan.times[idx] > nowMin) return false; // 没到点，静默退出
-    plan.done[idx] = true; // 先记账防重复触发，再随机等一会儿
+    if (idx < 0 || plan.times[idx] > nowMin) return -1; // 没到点，静默退出
+    if (plan.claimed[idx] && Date.now() - Number(plan.claimed[idx]) < 12 * 60 * 1000) return -1; // 已被上一轮认领且未过期
+    plan.claimed[idx] = Date.now();
     ctx.storage.setJSON(PM_PLAN, plan);
-    await pmSleep(15000 + Math.floor(Math.random() * 360000));
-    return true;
+    await pmSleepCapped(5000 + Math.floor(Math.random() * 60000), 120000); // 随机等5~65秒，保留收尾预算
+    return idx;
   } catch (e) {
     console.log('[pingme] 随机门异常，直接执行：' + pmError(e));
-    return true; // 随机门出问题也不能漏签到
+    return -2; // 随机门出问题也不能漏签到
   }
 }
+function pmRandomGateDone(ctx, idx) {
+  if (idx === undefined || idx === null || idx < 0) return;
+  try {
+    const plan = ctx.storage.getJSON(PM_PLAN);
+    if (plan && Array.isArray(plan.done) && idx < plan.done.length) {
+      plan.done[idx] = true;
+      if (Array.isArray(plan.claimed)) plan.claimed[idx] = 0;
+      ctx.storage.setJSON(PM_PLAN, plan);
+    }
+  } catch (_) {}
+}
 
-async function pmTask(ctx, shouldNotify = true) {
+// 返回 { attempted }：attempted=false 表示被节流延后（随机轮次不记完成，下个 cron 再补）；
+// attempted=true 表示本轮已真正跑过（无论成败都记完成，靠失败节流控制重试节奏）。
+async function pmTask(ctx, shouldNotify = true, isCron = false) {
+  const now = Date.now();
+  const st = pmRunStateLoad(ctx);
+  if (isCron) {
+    if (st.cronRuns >= 3) { console.log('[pingme] 今日随机3轮已跑完，跳过'); return { attempted: true }; }
+    if (st.authBlockedUntil && now < st.authBlockedUntil) { console.log('[pingme] CK 鉴权静默中，延后本轮'); return { attempted: false }; }
+    if (st.lastFailAt && now - st.lastFailAt < 30 * 60 * 1000) { console.log('[pingme] 上轮失败未满30分钟，延后本轮'); return { attempted: false }; }
+    if (st.lastDoneAt && now - st.lastDoneAt < 45 * 60 * 1000) { console.log('[pingme] 距上轮完成未满45分钟，延后本轮'); return { attempted: false }; }
+  } else if (st.lastSuccessAt && now - st.lastSuccessAt < 10 * 60 * 1000) {
+    // 手动节流：10分钟内刚成功过就不再重复刷请求，直接报今日已得（防连点触发风控/重复记账）
+    const daily = pmDailyLoad(ctx);
+    pmNotify(ctx, '刚执行过，今日结果如下', `签到 +${daily.checkin} Coins\n视频 +${Number(daily.video).toFixed(4)} Coins\n余额 ${daily.balance === null ? '未知' : daily.balance + ' Coins'}\n10分钟后再手动执行可重新领取`);
+    return { attempted: true };
+  }
   const store = pmLoad(ctx);
   const ids = Object.keys(store);
-  if (!ids.length) { if (shouldNotify) pmNotify(ctx, '需要先获取 CK', '打开 PingMe 进「我的」页，等待余额加载完成'); return; }
+  if (!ids.length) { if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '需要先获取 CK', '打开 PingMe 进「我的」页，等待余额加载完成'); return { attempted: true }; }
   const output = [];
-  let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false;
+  let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false, anyExhausted = false, authFailed = false;
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
+    if (i > 0 && pmRemainingMs() < 60000) { output.push(`${account.label || ids[i]}\n接近任务时限，本账号延后到下一轮`); PM_DEADLINE_HIT = true; break; }
     try {
-      // 先用已存 CK 签到，成功不刷新（老板定，降低风控）；鉴权错误才刷新重试
+      // 先用已存 CK 签到，成功不刷新（老板定，降低风控）；鉴权错误才刷新重试，
+      // 且已领到奖励时不整轮重跑（防重复刷视频），只把已领部分落账。
       let r;
       try { r = await pmExecute(ctx, ids[i], account, store); }
       catch (e) {
+        const prog = e && e.pmProgress;
         if (!pmIsAuthError(e)) throw e;
-        console.log('[pingme] CK 疑似过期，自动刷新后重试一次');
-        if (!(await pmRefreshCK(ctx, ids[i], account, store))) throw e;
-        r = await pmExecute(ctx, ids[i], account, store);
+        if (prog && (prog.checkin > 0 || prog.video > 0)) {
+          authFailed = true;
+          r = { text: `${account.label || ids[i]}\n已领签到 +${prog.checkin} Coins、视频 +${Number(prog.video).toFixed(4)} Coins 后 CK 失效，请冷启动 PingMe 并重新进入「我的」页更新 CK`, checkin: prog.checkin, video: prog.video, balance: prog.balance, exhausted: prog.exhausted };
+        } else if (pmRemainingMs() < 120000) {
+          authFailed = true;
+          throw e; // 剩余时限不够整轮重试，先收尾通知，下轮再刷
+        } else {
+          console.log('[pingme] CK 疑似过期，自动刷新后重试一次');
+          if (!(await pmRefreshCK(ctx, ids[i], account, store))) { authFailed = true; throw e; }
+          r = await pmExecute(ctx, ids[i], account, store);
+        }
       }
       output.push(r.text);
       sumCheckin += r.checkin || 0;
       sumVideo += r.video || 0;
       lastBalance = r.balance;
+      if (r.exhausted) anyExhausted = true;
       anyOk = true;
     }
     catch (e) {
+      const prog = e && e.pmProgress;
+      if (prog && (prog.checkin > 0 || prog.video > 0)) {
+        sumCheckin += prog.checkin || 0;
+        sumVideo += prog.video || 0;
+        lastBalance = prog.balance;
+        anyOk = true;
+      }
       // 上游 1.0.1：网络失败（无业务 retcode）只报网络失败，不误提示更新 CK；
       // 只有服务端业务错误才提示重新抓 CK。
+      if (pmIsAuthError(e)) authFailed = true;
       if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n自动刷新也失败，请冷启动 PingMe 并重新进入「我的」页更新 CK`);
       else output.push(`${account.label || ids[i]}\n网络失败：${pmError(e)}`);
     }
-    if (i + 1 < ids.length) await pmSleep(2000 + Math.floor(Math.random() * 4000));
+    if (i + 1 < ids.length) await pmSleepCapped(2000 + Math.floor(Math.random() * 4000), 60000);
   }
+  // 无论成败先落账再通知：已领奖励不因后续失败丢失；节流状态同轮更新
   if (anyOk) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance);
-  if (shouldNotify) pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  const doneAt = Date.now();
+  if (isCron) st.cronRuns = Number(st.cronRuns || 0) + 1;
+  st.lastDoneAt = doneAt;
+  if (anyOk && !authFailed) { st.lastSuccessAt = doneAt; st.lastFailAt = 0; st.authBlockedUntil = 0; }
+  else {
+    st.lastFailAt = doneAt;
+    if (authFailed) st.authBlockedUntil = doneAt + 2 * 60 * 60 * 1000; // 鉴权失败 cron 静默2小时，防反复刷失效 CK
+  }
+  if (anyExhausted) st.exhaustedAt = doneAt; // 今日签到+视频都不可领的时间（仅记录，随机轮次照常保留以防视频额度恢复）
+  pmRunStateSave(ctx, st);
+  if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
   else console.log('[pingme] 今日已弹过通知，本次静默完成');
+  return { attempted: true };
 }
 
 function pmCaptureHeaders(request) {
@@ -412,7 +592,7 @@ export default async function (ctx) {
   if (ctx.response) {
     let text = '';
     try {
-      text = await ctx.response.text();
+      text = await pmRace(ctx.response.text(), PM_CAPTURE_TIMEOUT_MS, '读响应');
       const obj = JSON.parse(text || '{}');
       // 响应里带新 token/callpin 等字段时自动合并进已存 CK（自动刷新）
       try {
@@ -444,7 +624,7 @@ export default async function (ctx) {
       let raw = {};
       if (url.indexOf('?') >= 0) raw = pmParse(url.split('?')[1].split('#')[0]);
       if (!raw.callpin) {
-        try { bodyText = await ctx.request.text(); } catch (_) { bodyText = ''; }
+        try { bodyText = await pmRace(ctx.request.text(), PM_CAPTURE_TIMEOUT_MS, '读请求'); } catch (_) { bodyText = ''; }
         if (bodyText) raw = pmParse(bodyText);
       }
       if (!raw.callpin || !raw.uniquedeviceid || !raw.email) {
@@ -475,14 +655,39 @@ export default async function (ctx) {
     return undefined;
   }
   // 定时 / 手动脚本：签到 + 视频奖励
+  // 先拿锁再过随机门：手动占锁时 cron 不认领轮次，下个 cron 还能补跑，不白丢一轮。
+  const lock = pmAcquireLock(ctx);
+  if (!lock) {
+    console.log('[pingme] 已有任务运行中，跳过本次' + (ctx.cron ? '（cron）' : '（手动）'));
+    if (!ctx.cron) pmNotify(ctx, '正在运行', '上一轮还没结束，稍后再试');
+    return undefined;
+  }
+  PM_DEADLINE_AT = Date.now() + PM_TASK_DEADLINE_MS;
+  PM_DEADLINE_HIT = false;
+  PM_ZOMBIE = false;
   let shouldNotify = true; // 手动照常弹
+  let gateIdx = -1;
   try {
     if (ctx.cron) {
-      if (!(await pmRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
-      shouldNotify = pmClaimDailyNotify(ctx); // 每天3次只弹第一次
+      gateIdx = await pmRandomGate(ctx);
+      if (gateIdx === -1) return undefined; // 定时没到随机点，静默退出（finally 放锁）
+      // 每天只弹一次的名额在 pmTask 真正通知时才认领，延后轮次不白占
     }
-    await pmTask(ctx, shouldNotify);
+    // 整轮兜底 race：内部各步已限时，这里再兜一层，540秒必收尾、先于模块600秒 timeout
+    const result = await pmRace(pmTask(ctx, shouldNotify, !!ctx.cron), Math.max(1000, pmRemainingMs()), '任务总时限');
+    if (ctx.cron && result && result.attempted) pmRandomGateDone(ctx, gateIdx);
+    // 被节流延后（attempted=false）不记完成，认领过期后下个 cron 补跑这一轮
   }
-  catch (e) { if (shouldNotify) pmNotify(ctx, '任务异常', pmError(e)); else console.log('[pingme] 任务异常（今日已弹过，静默）：' + pmError(e)); }
+  catch (e) {
+    if (/任务总时限超时/.test(pmError(e))) PM_DEADLINE_HIT = true;
+    if (ctx.cron) pmRandomGateDone(ctx, gateIdx); // 已真正跑过并异常，记完成靠失败节流控制重试
+    if (ctx.cron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '任务异常', pmError(e)); else console.log('[pingme] 任务异常（今日已弹过，静默）：' + pmError(e));
+  }
+  finally {
+    PM_DEADLINE_AT = 0;
+    // 总时限兜底触发说明底层可能还有僵尸请求在跑：不主动放锁，等锁过期自动接管，防叠跑
+    if (!PM_ZOMBIE) pmReleaseLock(ctx, lock);
+    else console.log('[pingme] 本轮触及时限收尾，保留运行锁至过期防叠跑');
+  }
   return undefined;
 }

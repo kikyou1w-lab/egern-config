@@ -163,8 +163,7 @@ async function wtRequest(ctx, account, path, extra) {
   // 圈X版默认走 Proxy 策略、被拒(100008)切直连；Egern 没有同名策略，
   // 这里默认不指定 policy（跟随 Egern 规则分流），被拒后切 DIRECT 直连并记住。
   if (account.policy === 'direct') options.policy = 'DIRECT';
-  const resp = await ctx.http.get(WT_HOST + path + '?' + query, options);
-  const text = await resp.text();
+  const text = await Promise.race([(async()=>{const resp=await ctx.http.get(WT_HOST + path + '?' + query, options);return await resp.text();})(),new Promise((_,rej)=>setTimeout(()=>rej(new Error('请求超时')),15000))]);
   let obj;
   try { obj = JSON.parse(text || '{}'); } catch (_) { throw new Error(`HTTP ${resp.status}，响应不是 JSON`); }
   if (resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
@@ -394,7 +393,7 @@ export default async function (ctx) {
   if (ctx.response) {
     let text = '';
     try {
-      text = await ctx.response.text();
+      text = await Promise.race([ctx.response.text(),new Promise(r=>setTimeout(()=>r(''),6000))]);
       const obj = JSON.parse(text || '{}');
       // 响应里带新 token/callpin 等字段时自动合并进已存 CK（自动刷新）
       try {
@@ -426,7 +425,7 @@ export default async function (ctx) {
       let raw = {};
       if (url.indexOf('?') >= 0) raw = wtParse(url.split('?')[1].split('#')[0]);
       if (!raw.callpin) {
-        try { bodyText = await ctx.request.text(); } catch (_) { bodyText = ''; }
+        try { bodyText = await Promise.race([ctx.request.text(),new Promise(r=>setTimeout(()=>r(''),6000))]); } catch (_) { bodyText = ''; }
         if (bodyText) raw = wtParse(bodyText);
       }
       if (!raw.callpin || !raw.uniquedeviceid || !raw.email) {

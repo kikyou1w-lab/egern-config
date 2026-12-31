@@ -6,15 +6,32 @@
 let CTX=null, $request, $response;
 const $prefs={valueForKey:k=>{try{return CTX.storage.get(k)}catch(e){return null}},setValueForKey:(v,k)=>{try{CTX.storage.set(k,v)}catch(e){}}};
 function $notify(t,s,b){try{CTX.notify({title:t+(s?" "+s:""),body:b||"",sound:true,duration:8})}catch(e){}}
+// 收尾时限（2026-12-31 修超时）：单次请求（含读 body）最多 15 秒，整轮任务最多 100 秒，
+// 都先于模块 timeout（150 秒）收尾；ctx.http 的 timeout 选项不保证被平台兑现，必须自己 race。
+const CMCC_REQ_TIMEOUT_MS=15000, CMCC_TASK_DEADLINE_MS=100000, CMCC_CAPTURE_TIMEOUT_MS=6000, CMCC_LOCK_STALE_MS=160000;
+let CMCC_DEADLINE_AT=0;
+function cmccRemainingMs(){return CMCC_DEADLINE_AT?CMCC_DEADLINE_AT-Date.now():Infinity;}
+function cmccRace(promise,ms,label){
+  let timer=null;
+  const timeout=new Promise((_,rej)=>{timer=setTimeout(()=>rej(new Error(label+"超时（"+Math.max(1,Math.round(ms/1000))+"秒），提前收尾")),ms);});
+  return Promise.race([Promise.resolve(promise),timeout]).then(
+    v=>{if(timer)clearTimeout(timer);return v;},
+    e=>{if(timer)clearTimeout(timer);throw e;});
+}
 const $task={fetch:async o=>{
-  const opt={headers:o.headers||{},timeout:30000,redirect:"follow"};
+  const budget=Math.min(CMCC_REQ_TIMEOUT_MS,cmccRemainingMs());
+  if(!(budget>1000))throw new Error("任务总时限已到，提前收尾");
+  const started=Date.now();
+  const opt={headers:o.headers||{},timeout:budget,redirect:"follow"};
   let resp;
-  if((o.method||"GET").toUpperCase()==="POST"){opt.body=o.body||"";resp=await CTX.http.post(o.url,opt);}
-  else resp=await CTX.http.get(o.url,opt);
+  if((o.method||"GET").toUpperCase()==="POST"){opt.body=o.body||"";resp=await cmccRace(CTX.http.post(o.url,opt),budget,"请求");}
+  else resp=await cmccRace(CTX.http.get(o.url,opt),budget,"请求");
   const headers={};
   try{if(resp.headers&&resp.headers.forEach)resp.headers.forEach((v,k)=>{headers[k]=headers[k]?headers[k]+", "+v:v;});}catch(e){}
   try{if(resp.headers&&resp.headers.get){const sc=resp.headers.get("set-cookie");if(sc)headers["set-cookie"]=sc;}}catch(e){}
-  let body="";try{body=await resp.text();}catch(e){}
+  const left=budget-(Date.now()-started);
+  if(!(left>0))throw new Error("读响应超时，提前收尾");
+  let body="";try{body=await cmccRace(resp.text(),left,"读响应");}catch(e){if(/超时/.test(String(e&&e.message||e)))throw e;}
   return {statusCode:resp.status||200,headers:headers,body:body};
 }};
 function $done(){}
@@ -775,15 +792,42 @@ function cmccSaveDaily(gain,status,extra,acc,phone){
 }
 
 
+function cmccLocalToday(){
+  var n=new Date();var z=function(x){return String(x).padStart(2,'0');};
+  return n.getFullYear()+'-'+z(n.getMonth()+1)+'-'+z(n.getDate());
+}
+// 只判断不记账：attempt 在真正拿到锁、开始跑时才记（cmccMarkAttempt），
+// 免得手动任务占着锁时 cron 白白消耗掉一次 30 分钟节流窗口。
 function cmccCronDue(){
   var st=cmccSignTime();var n=new Date();
   if(n.getHours()*60+n.getMinutes()<st.h*60+st.m)return false;
-  var z=function(x){return String(x).padStart(2,'0');};
-  var today=n.getFullYear()+'-'+z(n.getMonth()+1)+'-'+z(n.getDate());
+  var today=cmccLocalToday();
+  // 今日已签/成功后全天跳过：小组件日记录与主状态 lastDate 任一命中都不再每分钟重跑
   try{var d=CTX.storage.getJSON('cmcc_egern_daily_v1');if(d&&d.date===today)return false;}catch(e){}
+  try{var s=cmccLoad();if(s&&s.lastDate===cmccToday()&&s.lastResult)return false;}catch(e){}
   try{var a=CTX.storage.getJSON('cmcc_egern_attempt_v1');if(a&&a.ts&&n.getTime()-a.ts<30*60*1000)return false;}catch(e){}
-  try{CTX.storage.setJSON('cmcc_egern_attempt_v1',{ts:n.getTime(),date:today});}catch(e){}
   return true;
+}
+function cmccMarkAttempt(){
+  try{CTX.storage.setJSON('cmcc_egern_attempt_v1',{ts:Date.now(),date:cmccLocalToday()});}catch(e){}
+}
+// 运行锁：cron 与手动入口共用，防叠跑。锁带时间戳，超过 CMCC_LOCK_STALE_MS 视为上轮被杀残留、自动接管，
+// 不会因为一次超时被平台强杀就永久锁死。storage 非原子操作，属尽力而为。
+function cmccAcquireLock(){
+  var now=Date.now();
+  try{
+    var cur=CTX.storage.getJSON('cmcc_egern_lock_v1');
+    if(cur&&cur.ts&&now-Number(cur.ts)<CMCC_LOCK_STALE_MS)return null;
+    var token=now+'-'+Math.random().toString(36).slice(2,10);
+    CTX.storage.setJSON('cmcc_egern_lock_v1',{ts:now,token:token});
+    return token;
+  }catch(e){return 'nolock-'+now;}
+}
+function cmccReleaseLock(token){
+  try{
+    var cur=CTX.storage.getJSON('cmcc_egern_lock_v1');
+    if(cur&&cur.token===token)CTX.storage.setJSON('cmcc_egern_lock_v1',{ts:0,token:''});
+  }catch(e){}
 }
 
 async function cmccTask() {
@@ -871,16 +915,24 @@ async function cmccTask() {
             cmccGain = prize || "签到成功"; lines.push("签到成功（累计 " + acc + " 天）" + (prize ? "，获得：" + prize : ""));
         }
     }
+    // 今日已签一经确认先落盘再领奖：领奖阶段挂起/被杀也不会丢掉成功记录，
+    // 否则 cron 会在节流窗口后整轮重跑（原逻辑只在全部领完后才存）。
+    st.lastRun = new Date().toISOString();
+    st.lastDate = today;
+    st.lastResult = lines.join("；");
+    cmccSave(st);
+    cmccSaveDaily(cmccGain || '今日已签到', lines[0] || '', '', acc, cmccMaskPhone(cmccStatePhone(st)));
     var chances = Array.isArray(data.taskAwardChance) ? data.taskAwardChance : [];
     if (!chances.length) lines.push("可领奖励：无");
     for (var j = 0; j < chances.length; j++) {
+        if (cmccRemainingMs() < 3000) { lines.push("剩余奖励留待下次领取（任务时限）"); break; }
         var t = chances[j] || {};
         if (!t.id) continue;
         var r = await cmccSafeMark(st, session, "mark31/taskAward/" + encodeURIComponent(String(t.id)), {});
         var pn = r && r.data && r.data.prizeName ? r.data.prizeName : "";
         if (r && r.code === "SUCCESS" && pn) { cmccAwards.push(pn); lines.push("领奖：" + pn); }
         else lines.push("领奖 " + t.id + "：" + ((r && (r.msg || r.status || r.code)) || "失败"));
-        await cmccSleep(1200);
+        await cmccSleep(Math.min(1200, Math.max(0, cmccRemainingMs() - 2000)));
     }
     st.lastRun = new Date().toISOString();
     st.lastDate = today;
@@ -911,7 +963,7 @@ export default async function(ctx){
   CTX=ctx; $request=undefined; $response=undefined;
   const hdrs=h=>{const o={};try{if(h&&h.forEach)h.forEach((v,k)=>{o[k]=v;});}catch(e){}try{Object.keys(h||{}).forEach(k=>{if(typeof h[k]==="string")o[k]=h[k];});}catch(e){}return o;};
   if(ctx.response){
-    let text="";try{text=await ctx.response.text();}catch(e){}
+    let text="";try{text=await cmccRace(ctx.response.text(),CMCC_CAPTURE_TIMEOUT_MS,"读响应");}catch(e){}
     $request={url:String(ctx.request&&ctx.request.url||""),headers:hdrs(ctx.request&&ctx.request.headers)};
     $response={headers:hdrs(ctx.response.headers),body:text,status:ctx.response.status};
     try{cmccRewrite();}catch(e){cmccLog("CK 捕获失败："+cmccError(e));}
@@ -919,16 +971,31 @@ export default async function(ctx){
     return undefined;
   }
   if(ctx.request){
-    let text="";try{text=await ctx.request.text();}catch(e){}
+    let text="";try{text=await cmccRace(ctx.request.text(),CMCC_CAPTURE_TIMEOUT_MS,"读请求");}catch(e){}
     $request={url:String(ctx.request.url||""),headers:hdrs(ctx.request.headers),body:text};
     try{cmccRewrite();}catch(e){cmccLog("CK 捕获失败："+cmccError(e));}
     if(text)return{body:text};
     return undefined;
   }
   if(ctx.cron&&!cmccCronDue())return undefined;
-  try{await cmccTask();}
+  const lock=cmccAcquireLock();
+  if(!lock){
+    cmccLog("已有签到任务运行中，跳过本次"+(ctx.cron?"（cron）":"（手动）"));
+    if(!ctx.cron)cmccNotify("签到正在运行","上一轮还没结束，稍后再试");
+    return undefined;
+  }
+  if(ctx.cron)cmccMarkAttempt();
+  CMCC_DEADLINE_AT=Date.now()+CMCC_TASK_DEADLINE_MS;
+  let overallTimedOut=false;
+  try{await cmccRace(cmccTask(),CMCC_TASK_DEADLINE_MS+5000,"任务总时限");}
   catch(err){const msg=cmccError(err);cmccLog("任务失败："+msg);
+    if(/任务总时限超时/.test(msg))overallTimedOut=true;
     if(/CK|登录|会话|sid|风控|模板|App/.test(msg))cmccNotify("CK 已失效，请重新获取",msg+"\n请打开中国移动 App → 我的 → 签到有礼 进入签到页一次");
     else cmccNotify("签到失败",msg.slice(0,160));}
+  finally{
+    CMCC_DEADLINE_AT=0;
+    // 总时限兜底触发说明底层可能还有僵尸在跑：不主动放锁，等锁过期自动接管，防叠跑
+    if(!overallTimedOut)cmccReleaseLock(lock);
+  }
   return undefined;
 }

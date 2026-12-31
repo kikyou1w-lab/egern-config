@@ -3,6 +3,10 @@
 // bodyBytes 二进制改写），2026-12-30 内置原文（sha256 1c8d1129…），本文件只做环境垫片。
 // 修复真机超时: 旧版每次运行先联网拉原脚本(最长15秒)+内部等 $done(25秒)，叠加超过模块
 // 30 秒上限被 Egern 终止；现原脚本内置、同步执行同步收尾，无网络等待。
+// 2026-12-31b 残余超时复查: 读 body 的限时定时器没清(成功也要等它到期, 运行时可能
+// 等定时器排空才放行)、gzip 解压无上限(1MB 压缩可解出 1GB, 本地实测 17 秒)、
+// 同步改写无 CPU 死线、模块 timeout=120 把任何挂死放大成等 2 分钟。本版: 定时器
+// 用完即清、解压上限 8MB、改写死线 4 秒超时抛错原样放行、模块 timeout 改 10 秒。
 // 功能与原资源一致: 去开屏广告、播放前广告、底部多余 tab 栏、我的页面美化、
 // 我的界面顶部广告。两条 host reject 在模块 yaml 的 rules 里。
 // 与腾讯视频签到模块不冲突: 本模块只碰 i.video.qq.com / iacc.qq.com /
@@ -44,6 +48,9 @@ function __txOriginal() {
   const JCE_PAUSE_AD = 129196;
   const JCE_SPLASH = 129279;
   const DROP = {};
+  // CPU 死线: 同步改写超过 4 秒抛错, 由 main 捕获后 $done({}) 原样放行, 不挡 App
+  let DEADLINE = 0;
+  function tick() { if (DEADLINE && Date.now() > DEADLINE) throw new Error("tx deadline"); }
 
   function utf8(s) {
     const e = encodeURIComponent(s), a = [];
@@ -54,9 +61,16 @@ function __txOriginal() {
     return new Uint8Array(a);
   }
   function text(b, s, e) {
-    let r = "";
-    for (let i = s; i < e; i++) r += "%" + (b[i] < 16 ? "0" : "") + b[i].toString(16);
-    try { return decodeURIComponent(r); } catch (x) { return null; }
+    // 原版逐字节拼 "%xx" 再 decodeURIComponent, MB 级 JSON 要拼 3 倍长字符串(本地
+    // 2MB 约 350ms); 改原生 TextDecoder, 非法 UTF-8 同样返回 null。超 4MB 不解。
+    if (e - s > 4194304) return null;
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(s, e)); }
+    catch (x) {
+      if (typeof TextDecoder !== "undefined") return null;
+      let r = "";
+      for (let i = s; i < e; i++) r += "%" + (b[i] < 16 ? "0" : "") + b[i].toString(16);
+      try { return decodeURIComponent(r); } catch (y) { return null; }
+    }
   }
   function ascii(b, s, e) {
     let r = "";
@@ -105,9 +119,11 @@ function __txOriginal() {
     for (let i = 0; i < n; i++) if (len[i]) sym[offs[len[i]]++] = i;
     return { count: count, sym: sym };
   }
+  const MAX_INFLATE = 8388608; // 解压上限 8MB: 超出抛错原样放行, 防 gzip 炸弹挂死
   function inflate(src, start) {
-    let ip = start, bb = 0, bc = 0, op = 0, out = new Uint8Array(src.length * 4 + 4096);
+    let ip = start, bb = 0, bc = 0, op = 0, out = new Uint8Array(Math.min(src.length * 4 + 4096, MAX_INFLATE));
     function room(n) {
+      if (op + n > MAX_INFLATE) throw new Error("inflate too large");
       if (op + n <= out.length) return;
       let l = out.length * 2;
       while (l < op + n) l *= 2;
@@ -170,7 +186,9 @@ function __txOriginal() {
           }
           hl = huff(ls.subarray(0, nl), nl); hd = huff(ls.subarray(nl), nd);
         }
+        let sym = 0;
         for (;;) {
+          if ((++sym & 16383) === 0) tick();
           let s = dec(hl);
           if (s < 256) { room(1); out[op++] = s; }
           else if (s === 256) break;
@@ -192,6 +210,11 @@ function __txOriginal() {
   }
   function gunzip(b) {
     if (b[0] !== 0x1f || b[1] !== 0x8b || b[2] !== 8) throw new Error("not gzip");
+    // 尾部 ISIZE 是解压后大小, 超上限直接抛错, 不做无用功(回绕的超大值由 inflate 上限兜底)
+    if (b.length >= 18) {
+      const n = b.length, isize = (b[n - 4] | (b[n - 3] << 8) | (b[n - 2] << 16) | (b[n - 1] << 24)) >>> 0;
+      if (isize > MAX_INFLATE) throw new Error("gzip too large");
+    }
     const f = b[3];
     let p = 10;
     if (f & 4) p += 2 + (b[p] | (b[p + 1] << 8));
@@ -254,6 +277,7 @@ function __txOriginal() {
     const out = [];
     let p = s;
     while (p < e) {
+      if ((out.length & 8191) === 8191) tick();
       const ts = p, k = rv(b, p, e);
       if (k < 8) return null;
       p = VP;
@@ -313,6 +337,7 @@ function __txOriginal() {
   function indexMarkers(b, s, e) {
     MARK = {}; ALL = [];
     for (const m of MARKERS) {
+      tick();
       const nb = utf8(m), arr = [];
       for (let p = s; (p = find(b, nb, p, e)) >= 0; p += nb.length) arr.push(p);
       MARK[m] = arr;
@@ -411,7 +436,9 @@ function __txOriginal() {
     const fs = parse(b, s, e);
     if (!fs) return null;
     const edits = new Map();
+    let cnt = 0;
     for (const x of fs) {
+      if ((++cnt & 1023) === 0) tick();
       if (x.w !== 2 || x.e - x.vs < 2 || !has(null, x.vs, x.e)) continue;
       const kids = parse(b, x.vs, x.e);
       if (!kids || !kids.length) continue;
@@ -521,7 +548,8 @@ function __txOriginal() {
     VP = p;
     return v;
   }
-  function jSkip(b, p, t, e) {
+  function jSkip(b, p, t, e, d) {
+    if ((d || 0) > 512) throw new Error("jce too deep"); // 防深嵌套爆栈拖死脚本上下文
     let q;
     switch (t) {
       case 0: q = p + 1; break;
@@ -534,7 +562,7 @@ function __txOriginal() {
         const n = jInt(b, p) * (t === 8 ? 2 : 1);
         q = VP;
         if (n < 0) throw new Error("jce count");
-        for (let i = 0; i < n; i++) { const h = jHead(b, q); q = jSkip(b, VP, h[1], e); }
+        for (let i = 0; i < n; i++) { const h = jHead(b, q); q = jSkip(b, VP, h[1], e, (d || 0) + 1); }
         break;
       }
       case 10: {
@@ -543,7 +571,7 @@ function __txOriginal() {
           const h = jHead(b, q);
           q = VP;
           if (h[1] === 11) break;
-          q = jSkip(b, q, h[1], e);
+          q = jSkip(b, q, h[1], e, (d || 0) + 1);
         }
         break;
       }
@@ -563,6 +591,7 @@ function __txOriginal() {
     const out = [];
     let p = s;
     while (p < e) {
+      if ((out.length & 8191) === 8191) tick();
       const h = jHead(b, p), vs = VP;
       if (h[1] === 11) throw new Error("jce end");
       const q = jSkip(b, vs, h[1], e);
@@ -770,6 +799,7 @@ function __txOriginal() {
   function main() {
     const url = $request.url || "", host = (url.split("/")[2] || "").split(":")[0];
     const isResp = typeof $response !== "undefined" && $response !== null;
+    DEADLINE = Date.now() + 4000;
     try {
       if (!isResp) {
         const b = host === "i.video.qq.com" ? toU8($request.bodyBytes) : null;
@@ -818,25 +848,34 @@ export default async function (ctx) {
     const isText = url.indexOf('rdelivery.qq.com') >= 0;
     let bytes = null;
     // 只读当前脚本类型对应的 body，另一侧不读，避免等流挂住
-    // 2026-12-31 真机 iacc 仍超时: 改写逻辑本地 4MB body 只要 2ms, 唯一能挂的是
-    // arrayBuffer() 等流不返回。给读 body 加 5 秒限时, 超时立刻原样放行不挡 App。
+    // 2026-12-31 真机 iacc 仍超时: 给读 body 加限时, 超时立刻原样放行不挡 App。
+    // b 版修残余: 旧版限时定时器从不清, body 秒读到也要挂着 5 秒定时器, 运行时若
+    // 等定时器排空才放行, 每条请求都被拖满 5 秒。现在用完立刻 clearTimeout,
+    // 限时也降到 3 秒(body 已被 Egern 缓冲, 正常应瞬间返回)。
     const readBody = async (obj) => {
+      if (typeof setTimeout !== 'function') {
+        try { return await obj.arrayBuffer(); } catch (e) { return null; }
+      }
+      let timer = null;
       try {
         return await Promise.race([
           obj.arrayBuffer(),
-          new Promise(r => setTimeout(() => r(null), 5000))
+          new Promise(r => { timer = setTimeout(() => r(null), 3000); })
         ]);
       } catch (e) { return null; }
+      finally { if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer); }
     };
     bytes = await readBody(isResp ? ctx.response : ctx.request);
-    if (!bytes) return undefined; // body 没读到/读超时: 原样放行, 不改写也不等待
+    const blen = bytes ? (bytes.byteLength != null ? bytes.byteLength : bytes.length) : 0;
+    // 没读到/读超时/空 body/超 4MB(max_size 之外再兜一层): 原样放行, 不改写也不等待
+    if (!bytes || !blen || blen > 4194304) return undefined;
     const dec = b => { try { return new TextDecoder('utf-8', { fatal: false }).decode(b); } catch (e) { return ''; } };
     const G = globalThis;
     G.$request = {
       url,
       method: (ctx.request && ctx.request.method) || 'GET',
       headers: __hdrs(ctx.request && ctx.request.headers),
-      body: (!isResp && bytes) ? dec(bytes) : '',
+      body: '', // 原脚本请求侧只用 bodyBytes, 不再把 MB 级二进制白白解码成字符串
       bodyBytes: (!isResp && bytes) ? bytes : undefined
     };
     if (isResp) {

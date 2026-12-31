@@ -2,8 +2,8 @@
 // 数据来自 cmcc-egern.js 写入的 storage（cmcc_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 export default async function (ctx) {
   const KEY = 'cmcc_egern_daily_v1';
-  const refreshAfter = new Date(Date.now() + 3600 * 1000).toISOString();
-  let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {}
+  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+900*1000,_mid.getTime())).toISOString();
+  let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {} if(!d||typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) d=null;
   let ck = null; try { ck = ctx.storage.getJSON('cmcc_sign_qx_v1'); } catch (_) {}
   if (!ck) { try { ck = ctx.storage.get('cmcc_sign_qx_v1'); } catch (_) {} }
   const hasCK = !!(ck && (typeof ck === 'string' ? ck.length > 2 : Object.keys(ck).length));

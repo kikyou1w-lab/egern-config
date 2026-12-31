@@ -3,8 +3,8 @@
 // 布局照 proxyhub-probe-widget-v8.js：根 padding 10、cards 为 row、leftCard flex:1 整宽。
 export default async function (ctx) {
   const KEY = 'qqmusic_egern_daily_v1';
-  const refreshAfter = new Date(Date.now() + 3600 * 1000).toISOString();
-  let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {}
+  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+900*1000,_mid.getTime())).toISOString();
+  let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {} if(!d||typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) d=null;
   let ck = null; try { ck = ctx.storage.getJSON('qqmusic_qx_data'); } catch (_) {}
   if (!ck) { try { ck = ctx.storage.get('qqmusic_qx_data'); } catch (_) {} }
   const hasCK = !!(ck && (typeof ck === 'string' ? ck.length > 2 : Object.keys(ck).length));

@@ -3,8 +3,8 @@
 // CK 状态读 wetalk_egern_accounts_v1（抓 CK 脚本存账号的键）：已抓 CK 没签到记录显示「CK已抓到·今日未签到」，真没 CK 才显示请先抓CK。
 export default async function (ctx) {
   const KEY = 'wetalk_egern_daily_v1';
-  const refreshAfter = new Date(Date.now() + 3600 * 1000).toISOString();
-  let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {}
+  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+900*1000,_mid.getTime())).toISOString();
+  let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {} if(!d||typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) d=null;
   let ck = null; try { ck = ctx.storage.getJSON('wetalk_egern_accounts_v1'); } catch (_) {}
   if (!ck) { try { ck = ctx.storage.get('wetalk_egern_accounts_v1'); } catch (_) {} }
   if (typeof ck === 'string') { try { ck = JSON.parse(ck); } catch (_) {} }

@@ -18,7 +18,7 @@ const REGISTRY = {"签到汇总": {"key": "summary", "url": "https://raw.githubu
 const SWITCHES = {"pan1": "123网盘社区签到", "agentrouter": "AgentRouter 签到", "baidunetdisk": "百度网盘成长值签到", "bhg": "北京华联签到", "amap": "高德地图签到", "hellobike": "哈啰签到", "ikang": "爱康签到", "haidilao": "海底捞签到", "huisheng": "惠省红包墙领券", "laifen": "徕芬签到", "linghu": "灵狐灵购签到", "linli": "林里签到", "longde": "龙德广场签到", "lhtj": "龙湖天街签到", "lhtj_app": "龙湖天街 App 签到", "miniso": "名创优品签到", "mihoyo": "米游社签到", "nodeseek": "NodeSeek 签到", "ppmt": "泡泡玛特签到", "qqmusic": "QQ 音乐", "camscanner": "扫描全能王抽奖", "smzdm": "什么值得买签到", "pinduoduo": "拼多多签到", "unicom": "中国联通签到", "sfexpress": "顺丰速运签到", "tenvideo": "腾讯视频签到", "tingtingfm": "听听FM 签到", "tuhu": "途虎养车签到", "wanda": "万达电影签到", "sgcc": "网上国网签到", "netease": "网易云签到", "weibotalk": "微博超话签到", "wedome": "味多美签到", "wps": "WPS 签到与福利", "heybox": "小黑盒签到", "milottery": "小米抽奖签到", "mishop": "小米商城签到", "youpin": "小米有品签到", "newmixc": "一点万象签到", "youzan": "影视飓风签到", "cmcc": "中国移动签到", "dreame": "追觅签到"};
 
 function envOf(ctx,k){ try{ const v=ctx.env&&ctx.env[k]; return v==null?'':String(v); }catch(e){ return ''; } }
-const DEFAULT_OFF={cmcc:1,sgcc:1,agentrouter:1,huisheng:1};
+const DEFAULT_OFF={cmcc:1,sgcc:1,agentrouter:1,huisheng:1,pinduoduo:1,tenvideo:1}; // 拼多多/腾讯与现有模块重复默认关,填1开
 function disabled(ctx,key){
   if(!key||key==='summary') return false;
   const v=envOf(ctx,key).trim();
@@ -48,7 +48,21 @@ function stripGuards(t){
 function todayStr(){ const d=new Date(),z=n=>String(n).padStart(2,'0');
   return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()); }
 
-async function runOriginal(ctx,entry,hooks){
+// 2026-12-31 系统修超时: 每入口内部预算必须先于模块 timeout 收尾。
+// 原统一 260 秒: 汇总手动模块只有 180、网上国网 180, 内部比模块还长必被终止;
+// QQ定时金币/红包雨原脚本给 1200 秒, 我们模块 300 内部 260, 每分钟叠跑挂满。
+function budgetMs(entry,name){
+  if(entry.kind==='cookie') return 45000;
+  if(entry.kind==='report') return 60000;
+  if(entry.kind==='summary'||entry.kind==='summary_manual') return 90000;
+  if(entry.key==='qqmusic') return 540000; // 原脚本1200秒设计,模块600封顶;定时/红包搭车每日全量也要够
+  if(entry.key==='netease') return 240000;
+  if(entry.key==='cmcc') return 300000;
+  if(entry.key==='sgcc') return 120000;
+  if(['wps','milottery','agentrouter'].includes(entry.key)) return 400000;
+  return 200000;
+}
+async function runOriginal(ctx,entry,hooks,name){
   // 2026-12-31 真机「腾讯视频 Cookie」超时: 每次运行联网拉原脚本, 拉取上限 60 秒
   // 与模块 timeout 60 秒叠满, 网慢就被终止。改: 拉取限时 15 秒 + 成功后存缓存,
   // 拉不到/超时用上次缓存原样跑, 抓 CK 不再被拉脚本拖死。
@@ -57,14 +71,14 @@ async function runOriginal(ctx,entry,hooks){
   // 抓取类缓存优先: 2026-12-31 网易云 Cookie 抓成功后又超时, 根因之一是每次抓取都联网
   // 拉原脚本, App 一串请求触发多个抓取实例叠着等网络。已有缓存直接用缓存跑, 不联网;
   // 没缓存才拉, 拉取限时 10 秒。签到类仍联网拉最新版, 拉不到用缓存。
-  if(entry.kind==='cookie'){ try{ code=ctx.storage.get(cacheKey)||''; }catch(e){} }
+  if(entry.kind==='cookie'||entry.kind==='summary'||entry.kind==='summary_manual'||entry.kind==='report'||name==='QQ 音乐定时金币'||name==='QQ 音乐红包雨'){ try{ code=ctx.storage.get(cacheKey)||''; }catch(e){} }
   if(!code||code.length<50){
     try{
-      const resp=await Promise.race([
-        ctx.http.get(entry.url,{timeout:10000,redirect:'follow'}),
-        new Promise((_,rej)=>setTimeout(()=>rej(new Error('拉取原脚本超时')),11000))
+      code=await Promise.race([
+        (async()=>{ const resp=await ctx.http.get(entry.url,{timeout:10000,redirect:'follow'});
+          if(resp.status>=400) throw new Error('拉取原脚本 HTTP '+resp.status); return await resp.text(); })(),
+        new Promise((_,rej)=>setTimeout(()=>rej(new Error('拉取原脚本超时')),12000))
       ]);
-      code=await resp.text();
       if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); }catch(e){} }
     }catch(e){ code=''; }
   }
@@ -108,7 +122,10 @@ async function runOriginal(ctx,entry,hooks){
   if(ctx.response) G.$response={status:ctx.response.status,headers:hdrs(ctx.response.headers),body:respBody};
   else delete G.$response;
   G.$persistentStore={
-    read:k=>{ try{ const v=ctx.storage.get(k); return v==null?'':v; }catch(e){ return ''; } },
+    read:k=>{ try{
+      if(entry.key==='summary'&&/_status$/.test(k)){ const kk=k.replace(/_status$/,'');
+        if(SWITCHES[kk]&&disabled(ctx,kk)) return ''; }
+      const v=ctx.storage.get(k); return v==null?'':v; }catch(e){ return ''; } },
     write:(v,k)=>{ try{ ctx.storage.set(k,String(v)); return true; }catch(e){ return false; } } };
   const postNotify=(t,s2,b)=>{
       const text=[t,s2,b].filter(Boolean).join(' ');
@@ -119,24 +136,32 @@ async function runOriginal(ctx,entry,hooks){
       // 成功文案出现后 1 秒宽限即自行收尾, 宽限内原脚本正常 $done 不受影响。
       if(entry.kind==='cookie'&&CK_OK_RE.test(text)&&!/稍后自动补全/.test(text))
         setTimeout(()=>doneResolve(doneVal||{}),1000);
+      // 汇总/手动已弹结果通知却不调 $done (汇总 11:30 出结果、后续仍挂) -> 2 秒宽限强制收尾
+      if(entry.kind==='summary'||entry.kind==='summary_manual')
+        setTimeout(()=>doneResolve(doneVal||{}),2000);
     };
   G.$notification={ post:postNotify };
   G.$notify=postNotify;
   const send=(method,req,cb)=>{
+    let called=false; const once=(...a)=>{ if(!called){called=true;cb(...a);} };
     (async()=>{
       try{
         const r=typeof req==='string'?{url:req}:(req||{});
-        // timeout 单位不一: Surge 是秒, 部分脚本传毫秒 (10000); >1000 按毫秒
-        // 单次请求限时封顶 30 秒: 海底捞等脚本多请求串行, 每请求等 60 秒会叠满模块超时
-        const opts={headers:r.headers||{},timeout:Math.min(30000,(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):30000)),
+        // 单次请求整体限时封顶 20 秒 (含读 body): 只给 http 设 timeout 挡不住
+        // resp.text() 挂起, 原脚本回调永不触发 -> 挂满内部预算被终止。
+        const cap=Math.min(20000,(r.timeout?(r.timeout>1000?r.timeout:r.timeout*1000):20000));
+        const opts={headers:r.headers||{},timeout:cap,
                     redirect:r['auto-redirect']===false?'manual':'follow'};
         if(r.body!=null) opts.body=typeof r.body==='string'?r.body:JSON.stringify(r.body);
         const fn=ctx.http[method.toLowerCase()]||ctx.http.get;
-        const resp2=await fn.call(ctx.http,r.url,opts);
-        const data=await resp2.text();
-        const out={status:resp2.status,statusCode:resp2.status,headers:hdrs(resp2.headers),body:data};
-        cb(null,out,data);
-      }catch(e){ cb(String((e&&e.message)||e),null,null); }
+        const out=await Promise.race([
+          (async()=>{ const resp2=await fn.call(ctx.http,r.url,opts);
+            const data=await resp2.text();
+            return {status:resp2.status,statusCode:resp2.status,headers:hdrs(resp2.headers),body:data}; })(),
+          new Promise((_,rej)=>setTimeout(()=>rej(new Error('请求超时')),cap+1000))
+        ]);
+        once(null,out,out.body);
+      }catch(e){ once(String((e&&e.message)||e),null,null); }
     })();
   };
   G.$httpClient={ get:(req,cb)=>send('GET',req,cb), post:(req,cb)=>send('POST',req,cb),
@@ -146,7 +171,7 @@ async function runOriginal(ctx,entry,hooks){
   // 原脚本为顶层语句 + 异步回调, eval 后等 $done; 超时按入口类型兜底
   // 内部兜底必须小于模块 timeout, 否则先被 Egern 终止报超时 (海底捞 7:23 跑满 300 秒即此因):
   // 抓取模块 120 秒 -> 内部 45 秒先收尾 (抓取本应秒级完成); 战报 100 秒; 签到多为 300 秒 -> 内部 260 秒
-  const timeoutMs=entry.kind==='cookie'?45000:(entry.kind==='report'?100000:260000);
+  const timeoutMs=budgetMs(entry,name);
   let timer; const timeoutPromise=new Promise(r=>{ timer=setTimeout(()=>r({__timeout:true}),timeoutMs); });
   (0,eval)(code);
   const v=await Promise.race([donePromise,timeoutPromise]);
@@ -203,6 +228,13 @@ export default async function(ctx){
   // CK 已抓到且未失效: 抓取直接跳过, 不覆盖不弹通知。
   // 按抓取入口分别记时间: 多入口脚本 (高德 replay/联通登录响应/移动多入口等)
   // 每个入口各抓一次, 先抓到的不挡后抓的; 失效标记之后, 旧入口才允许重抓。
+  if(result.done&&result.done.__timeout){
+    console.log('[paperclip] '+name+' 内部预算超时收尾');
+    if(entry.kind==='checkin'||entry.kind==='manual'){
+      try{ ctx.storage.set(entry.key+'_status',JSON.stringify({s:'fail',msg:'内部预算超时,未完成',t:Date.now()})); }catch(e){}
+    }
+    if(entry.kind==='cookie'){ clearLock(); return undefined; }
+  }
   if(entry.kind==='cookie'){
     const st=ckState(ctx,entry.key);
     const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
@@ -222,11 +254,32 @@ export default async function(ctx){
     setCkState(ctx,entry.key,Object.assign({},st,{attempts}));
   }
 
+  // 叠跑锁 + 高频入口节流: QQ定时金币 cron 每分钟、哈啰每5分钟、汇总每分钟醒来,
+  // 上一轮没收尾下一轮又起, 叠着挂满被终止报超时 (定时金币约6分钟一条整天)。
+  // 同名入口上一轮未结束 (锁龄<预算+60秒) 直接跳过; 定时金币两次尝试至少隔5分钟;
+  // 今日已有成功状态且30分钟内跑过定时金币也跳过。手动入口不受节流、只受锁。
+  const lockKey='paperclip_run_lock_'+entry.key, attKey='paperclip_last_attempt_'+name;
+  let lockTs=0;
+  if(entry.kind!=='cookie'&&entry.kind!=='report'){
+    let prevLock=0,lastAtt=0;
+    try{ prevLock=Number(ctx.storage.get(lockKey)||0); lastAtt=Number(ctx.storage.get(attKey)||0); }catch(e){}
+    const nowMs=Date.now();
+    if(prevLock&&nowMs-prevLock<budgetMs(entry,name)+60000&&nowMs>=prevLock) return undefined;
+    if(name==='QQ 音乐定时金币'&&entry.kind==='checkin'){
+      if(lastAtt&&nowMs-lastAtt<300000) return undefined;
+    }
+    lockTs=nowMs;
+    try{ ctx.storage.set(lockKey,String(lockTs)); ctx.storage.set(attKey,String(lockTs)); }catch(e){}
+  }
+  const clearLock=()=>{ if(lockTs){ try{
+    if(Number(ctx.storage.get(lockKey)||0)===lockTs) ctx.storage.set(lockKey,'0'); }catch(e){} } };
+
   let notifyText='';
   const hooks={onNotify:t=>{ notifyText+='\n'+t; }};
   let result;
-  try{ result=await runOriginal(ctx,entry,hooks); }
+  try{ result=await runOriginal(ctx,entry,hooks,name); }
   catch(e){
+    clearLock();
     console.log('[paperclip] '+name+' 异常 '+((e&&e.message)||e));
     if(entry.kind!=='cookie'){ try{ ctx.notify({title:name,body:'执行异常: '+String((e&&e.message)||e).slice(0,160),sound:true,duration:8}); }catch(_){} }
     return undefined;
@@ -289,5 +342,6 @@ export default async function(ctx){
         body:'请打开对应 App 进签到/会员页面一次, 自动重抓新 CK',sound:true,duration:8}); }catch(e){}
     }
   }
+  clearLock();
   return undefined;
 }

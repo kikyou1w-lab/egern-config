@@ -3,7 +3,9 @@
 // 仅把圈X API 换成 Egern 的 ctx：$request -> ctx.request，$task.fetch -> ctx.http.post，
 // $prefs -> ctx.storage，$notify -> ctx.notify。CK 通知只首次弹、重复更新静默。
 // 用法：装模块、开解密信任证书（MITM 含 u6.y.qq.com），打开 QQ音乐进金币签到页抓 CK；
-// 每5分钟自动跑全部任务：签到、领可领金币、抽奖，只领已可领奖励。
+// 每5分钟检查：签到、领可领金币、抽奖，只领已可领奖励。今日签到与抽奖完成且无待领、
+// 无异常时，25分钟内不重复全量扫描（定时金币最迟下一轮25分钟检查时领）；连续3轮无进展
+// 失败退避25分钟，手动运行不受节流限制。所有网络与抓CK读体都有硬时限，不无限挂起。
 let CTX = null;
 let REQ = { url: '', headers: {}, body: '' };
 function prefsGet(key) { try { return CTX.storage.get(key); } catch (e) { return null; } }
@@ -12,9 +14,39 @@ function prefsRemove(key) { try { CTX.storage.delete(key); } catch (e) {} }
 function notify3(title, subtitle, body) {
     try { CTX.notify({ title: title, subtitle: subtitle || '', body: body || '', sound: true, duration: 8 }); } catch (e) {}
 }
-async function taskFetch(opts) {
-    const resp = await CTX.http.post(opts.url, { headers: opts.headers, body: opts.body, timeout: 9000, redirect: 'manual', credentials: 'omit' });
-    const body = await resp.text();
+// 硬时限竞速：底层 promise 无取消接口时至少保证本层按时收尾，不无限挂起。
+function withTimeout(promise, ms, message) {
+    if (typeof setTimeout !== 'function') return Promise.resolve(promise);
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(problem(message, 'network'));
+        }, Math.max(1, ms));
+        Promise.resolve(promise).then(value => {
+            if (settled) return;
+            settled = true;
+            if (typeof clearTimeout === 'function') clearTimeout(timer);
+            resolve(value);
+        }, error => {
+            if (settled) return;
+            settled = true;
+            if (typeof clearTimeout === 'function') clearTimeout(timer);
+            reject(error);
+        });
+    });
+}
+async function taskFetch(opts, timeoutMs) {
+    // 发请求与读响应体共用同一预算：resp.text() 挂起也不能拖过预算。
+    const budget = Math.max(1, Math.min(9000, Number(timeoutMs) || 9000));
+    const begin = Date.now();
+    const resp = await withTimeout(
+        CTX.http.post(opts.url, { headers: opts.headers, body: opts.body, timeout: budget, redirect: 'manual', credentials: 'omit' }),
+        budget, '请求超时，结果待核对');
+    const left = budget - (Date.now() - begin);
+    if (left <= 0) throw problem('请求超时，结果待核对', 'network');
+    const body = await withTimeout(resp.text(), left, '请求超时，结果待核对');
     return { statusCode: resp.status, body: body };
 }
 const VERSION = '2.0.1';
@@ -23,6 +55,14 @@ const WINDOW_MS = 50000;
 const LOCK = 'qqmusic_qx_lock';
 const QK = 'qqmusic_qx_data';
 const QLOG = 'qqmusic_qx_logs';
+const QTHROTTLE = 'qqmusic_qx_throttle';
+// 锁 120 秒与模块 timeout 120 对齐：正常收尾在 finally 删锁，被系统杀掉时锁也不会
+// 早于模块超时过期而放进并发轮次；cron 间隔 5 分钟，下一轮时残锁必已过期。
+const LOCK_MS = 120000;
+const OK_THROTTLE_MS = 25 * 60 * 1000;
+const FAIL_BACKOFF_MS = 25 * 60 * 1000;
+const FAIL_STREAK_LIMIT = 3;
+const NO_CK_NOTIFY_MS = 6 * 60 * 60 * 1000;
 let started = 0, lease = '', day = '';
 const MINI = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const APP = 'https://u6.y.qq.com/cgi-bin/musics.fcg';
@@ -92,16 +132,17 @@ function fetchJSON(url, body, cookie) {
     if (remaining() < 1000) throw problem('未请求，时间不足，留到下轮', 'later');
     const headers = { 'Content-Type':'application/x-www-form-urlencoded', 'User-Agent':UA, 'Accept':'application/json' };
     if (cookie) headers.Cookie = cookie;
+    const budget = Math.min(9000, remaining());
     return new Promise((resolve,reject) => {
         let settled = false;
-        const timer = setTimeout(() => finish(problem('请求超时，结果待核对', 'network')), Math.min(9000, remaining()));
+        const timer = setTimeout(() => finish(problem('请求超时，结果待核对', 'network')), budget);
         function finish(error, result) {
             if (settled) return;
             settled = true;
             if (typeof clearTimeout === 'function') clearTimeout(timer);
             if (error) reject(error); else resolve(result);
         }
-        taskFetch({url,method:'POST',headers,body:typeof body === 'string' ? body : JSON.stringify(body),opts:{hints:false,redirection:false}}).then(r => {
+        taskFetch({url,method:'POST',headers,body:typeof body === 'string' ? body : JSON.stringify(body),opts:{hints:false,redirection:false}}, budget).then(r => {
             const code = number(r && r.statusCode);
             if (!code || code < 200 || code >= 300) {
                 const halt = [401,403,429].includes(code);
@@ -608,15 +649,52 @@ function today(value) {
     return now.getTimezoneOffset() === -480 && value === now.toDateString();
 }
 
-async function run() {
+function updateThrottle(stats, data, prev) {
+    try {
+        const readyLeft = Array.from(stats.tasks.entries()).some(([k, t]) => classify(t) === 'ready' && !stats.paid.has(k));
+        const clean = today(data.last_daily) && today(data.lottery_daily)
+            && !stats.issues.length && !stats.later && !stats.unknown.size && !readyLeft && stats.tasks.size > 0;
+        const progress = stats.paid.size > 0 || stats.draws > 0 || stats.daily.length > 0;
+        const sameDay = prev && prev.day === day;
+        const streak = clean || progress ? 0 : (sameDay ? Number(prev.failStreak) || 0 : 0) + 1;
+        write(QTHROTTLE, {
+            day: day,
+            okAt: clean ? Date.now() : 0,
+            failStreak: streak,
+            backoffUntil: streak >= FAIL_STREAK_LIMIT ? Date.now() + FAIL_BACKOFF_MS : 0,
+            ckUpdatedAt: Number(data.updated_at) || 0,
+            noCkNotifyAt: Number(prev && prev.noCkNotifyAt) || 0
+        });
+        if (clean) qlog('节流', '今日已完成且无待领，25分钟内不再全量扫描');
+        else if (streak >= FAIL_STREAK_LIMIT) qlog('节流', '连续' + streak + '轮无进展，退避25分钟');
+    } catch (_) {}
+}
+
+async function run(isCron) {
     const data = read(QK, null);
+    const throttle = read(QTHROTTLE, {}) || {};
     if (!data || !data.uin || !data.authst) {
-        notify3('QQ音乐 · ' + VERSION,'没有本机登录状态','装好模块开解密，重开 QQ音乐进入金币签到页一次');
+        // 无 CK 时 cron 每5分钟弹一次纯属骚扰：6小时只提醒一次，手动运行照常提醒。
+        if (!isCron || Date.now() - (Number(throttle.noCkNotifyAt) || 0) >= NO_CK_NOTIFY_MS) {
+            notify3('QQ音乐 · ' + VERSION,'没有本机登录状态','装好模块开解密，重开 QQ音乐进入金币签到页一次');
+            try { write(QTHROTTLE, Object.assign({}, throttle, { noCkNotifyAt: Date.now() })); } catch (_) {}
+        } else qlog('跳过', '无登录状态，提醒已节流');
         return;
     }
     started = Date.now(); day = businessDay();
+    if (isCron && throttle.day === day && Number(throttle.ckUpdatedAt) === (Number(data.updated_at) || 0)) {
+        if (throttle.okAt && today(data.last_daily) && today(data.lottery_daily)
+            && started - Number(throttle.okAt) < OK_THROTTLE_MS) {
+            qlog('跳过', '今日已完成且无待领，节流中，约' + Math.ceil((OK_THROTTLE_MS - (started - Number(throttle.okAt))) / 60000) + '分钟后复查定时金币');
+            return;
+        }
+        if (Number(throttle.backoffUntil) > started) {
+            qlog('跳过', '连续失败退避中，约' + Math.ceil((Number(throttle.backoffUntil) - started) / 60000) + '分钟后重试');
+            return;
+        }
+    }
     const since = started - Number(prefsGet(LOCK) || 0);
-    if (since >= 0 && since < 120000) { qlog('跳过','上一轮还在运行'); return; }
+    if (since >= 0 && since < LOCK_MS) { qlog('跳过','上一轮还在运行'); return; }
     lease = String(started);
     if (prefsSet(lease,LOCK) === false) throw problem('无法保存运行锁');
     const stats = {first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,later:''};
@@ -659,8 +737,11 @@ async function run() {
         if (e.kind === 'later') stats.later = errText(e);
         else { stats.issues.push(errText(e)); qlog('停止',errText(e)); }
     } finally {
-        try { summarize(stats); qlog('运行','任务结束'); }
-        finally { if (String(prefsGet(LOCK)) === lease) prefsRemove(LOCK); }
+        // 收尾永不抛错：汇总失败只记日志，锁必删，不再误弹「本轮中止」。
+        try { updateThrottle(stats, data, throttle); } catch (_) {}
+        try { summarize(stats); } catch (e) { qlog('异常', '汇总失败：' + errText(e)); }
+        qlog('运行','任务结束');
+        if (String(prefsGet(LOCK)) === lease) prefsRemove(LOCK);
     }
 }
 
@@ -745,18 +826,20 @@ function zzcSign(payload) {
 export default async function (ctx) {
     CTX = ctx;
     if (ctx.request) {
+        // 读体与抓 CK 各限 3 秒（模块 timeout 10 秒）：挂起就放行原请求，不拖 QQ音乐本身。
         let bodyText = '';
-        try { bodyText = await ctx.request.text(); } catch (e) { bodyText = ''; }
+        try { bodyText = await withTimeout(ctx.request.text(), 3000, '抓CK读体超时'); }
+        catch (e) { bodyText = ''; console.log('[QQMusic] 抓CK读体超时或失败，放行原请求'); }
+        if (!bodyText) return undefined;
         let cookie = '';
         try { cookie = (ctx.request.headers && typeof ctx.request.headers.get === 'function') ? (ctx.request.headers.get('cookie') || '') : ((ctx.request.headers || {}).cookie || (ctx.request.headers || {}).Cookie || ''); } catch (e) {}
         REQ = { url: String(ctx.request.url || ''), headers: { cookie: cookie }, body: bodyText };
-        try { await capture(); } catch (e) { console.log('[QQMusic] 本机登录状态未更新'); }
-        if (bodyText) return { body: bodyText };
-        return undefined;
+        try { await withTimeout(capture(), 3000, '抓CK超时'); } catch (e) { console.log('[QQMusic] 本机登录状态未更新'); }
+        return { body: bodyText };
     }
     if (ctx.cron) { const st=qqSignTime(); const n=new Date();
       if (n.getHours()*60+n.getMinutes() < st.h*60+st.m) return undefined; }
-    try { await run(); }
+    try { await run(!!ctx.cron); }
     catch (e) { qlog('异常', errText(e)); notify3('QQ音乐 · ' + VERSION, '本轮中止', errText(e)); }
     return undefined;
 }

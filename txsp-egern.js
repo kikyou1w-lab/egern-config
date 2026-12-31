@@ -32,11 +32,14 @@ function baseHeaders(cookie){return{"Accept":"application/json, text/plain, */*"
   "Origin":"https://film.video.qq.com","Referer":"https://film.video.qq.com/","User-Agent":UA};}
 async function reqJSON(method,url,cookie,bodyObj){
   const opts={headers:baseHeaders(cookie),timeout:20000,redirect:"follow"};
-  let resp;
-  if(method==="POST"){opts.headers["Content-Type"]="application/json";opts.body=JSON.stringify(bodyObj||{});
-    resp=await CTX.http.post(url,opts);}
-  else resp=await CTX.http.get(url,opts);
-  const body=await resp.text();let json=null;try{json=JSON.parse(body||"");}catch(e){}
+  let resp,body;
+  const _r=await Promise.race([(async()=>{let r;
+    if(method==="POST"){opts.headers["Content-Type"]="application/json";opts.body=JSON.stringify(bodyObj||{});
+      r=await CTX.http.post(url,opts);}
+    else r=await CTX.http.get(url,opts);
+    return {r,b:await r.text()};})(),
+    new Promise((_,rej)=>setTimeout(()=>rej(new Error("请求超时")),15000))]);
+  resp=_r.r;body=_r.b;let json=null;try{json=JSON.parse(body||"");}catch(e){}
   let setCookie="";try{const h=resp.headers;setCookie=(h&&typeof h.getAll==="function")?h.getAll("set-cookie").join("; "):hdr(h,"set-cookie");}catch(e){}
   return{status:resp.status,json,body:body||"",setCookie};}
 

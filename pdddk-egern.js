@@ -8,6 +8,17 @@ const PDD_STATE_KEY = "pdd_egern_state_v1";
 const PDD_API_BASE = "https://m.pinduoduo.net/proxy/api/api";
 const PDD_DEFAULT_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Model/iPhone15,3 phh_ios_version/8.35.0 phh_ios_build/202612071710 pversion/0";
 const PDD_PAGE_URL = "https://m.pinduoduo.net/tandy_vase.html?__rp_name=xbrand_points_landing&_pdd_fs=1&_pdd_tc=ffffff&_pdd_sbs=1&access_from=home&anchor_module=point_sign_module";
+// 超时分层（20261231a）：模块 schedule/manual timeout=120s，脚本内部总时限 100s 先收尾
+// （留 20s 给通知/落盘），单次请求（含 resp.text() 读体）最多 15s，且不超过总时限剩余量。
+const PDD_INTERNAL_DEADLINE_MS = 100000;
+const PDD_REQUEST_TIMEOUT_MS = 15000;
+const PDD_FINISH_RESERVE_MS = 3000;
+const PDD_LOCK_KEY = "pdddk_egern_lock_v1";
+const PDD_LOCK_TTL_MS = 110000;
+const PDD_DAILY_KEY = "pdddk_egern_daily_v1";
+const PDD_ATTEMPT_KEY = "pdddk_egern_attempt_v1";
+const PDD_DONE_STATUSES = ["已打卡", "打卡成功", "抽奖日"];
+let PDD_DEADLINE_AT = 0;
 
 function pddHeader(headers, name) {
     if (headers && typeof headers.get === "function") { try { return String(headers.get(name) || ""); } catch (e) {} }
@@ -39,6 +50,34 @@ function pddError(err) {
 
 function pddSleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function pddTimeoutError(label, ms) {
+    const err = new Error(label + "超时（" + Math.round(ms / 1000) + " 秒）");
+    err.code = "PDD_TIMEOUT";
+    return err;
+}
+
+// 给任意一步（含读响应体）套硬时限：底层请求即使挂住不回，脚本也能按时收尾，
+// 不等模块 120s 强杀（强杀时通知和落盘都来不及）。
+function pddWithTimeout(promise, ms, label) {
+    let timer = null;
+    const limit = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(pddTimeoutError(label, ms)), ms);
+    });
+    return Promise.race([promise, limit]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+function pddRemainingMs() {
+    if (!PDD_DEADLINE_AT) return PDD_INTERNAL_DEADLINE_MS;
+    return PDD_DEADLINE_AT - Date.now();
+}
+
+// 单次请求预算：不超过 15s，也不超过内部总时限剩余量（再留收尾余量）。
+function pddRequestBudgetMs(label) {
+    const budget = Math.min(PDD_REQUEST_TIMEOUT_MS, pddRemainingMs() - PDD_FINISH_RESERVE_MS);
+    if (budget <= 1000) throw pddTimeoutError(label || "请求", Math.max(budget, 0));
+    return budget;
 }
 
 function pddParseCookie(str) {
@@ -166,11 +205,15 @@ async function pddPost(st, path, payload) {
         "p-mode": "1"
     };
     if (st.antiToken) headers["anti-token"] = st.antiToken;
-    const resp = await CTX.http.post(url, { headers: headers, body: JSON.stringify(payload || {}), timeout: 20000, redirect: "follow" });
-    const body = await resp.text();
-    let json = null;
-    try { json = JSON.parse(body || ""); } catch (e) { json = null; }
-    return { status: resp.status, json: json, body: body || "" };
+    const budget = pddRequestBudgetMs("请求");
+    // 发请求 + 读体 text() 一起限时：只给 http.post 传 timeout 管不住 text() 挂起。
+    return pddWithTimeout((async () => {
+        const resp = await CTX.http.post(url, { headers: headers, body: JSON.stringify(payload || {}), timeout: budget, redirect: "follow" });
+        const body = await resp.text();
+        let json = null;
+        try { json = JSON.parse(body || ""); } catch (e) { json = null; }
+        return { status: resp.status, json: json, body: body || "" };
+    })(), budget, "请求");
 }
 
 function pddRespCode(json) {
@@ -257,7 +300,7 @@ function pddSaveDaily(gain, status, extra) {
     const t=new Date(); const z=n=>String(n).padStart(2,'0');
     const today=`${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
     const st=pddSignTime();
-    CTX.storage.setJSON('pdddk_egern_daily_v1',{date:today,gain:gain||'',status:status||'',extra:extra||'',
+    CTX.storage.setJSON(PDD_DAILY_KEY,{date:today,gain:gain||'',status:status||'',extra:extra||'',
       signTime:z(st.h)+':'+z(st.m),updatedAt:`${today} ${z(t.getHours())}:${z(t.getMinutes())}`});
   } catch(_){}
 }
@@ -268,6 +311,9 @@ function pddSaveDaily(gain, status, extra) {
 async function pddRefreshToken(st) {
     const now = Date.now();
     if (st.lastRefreshAttempt && now - st.lastRefreshAttempt < 30*60*1000) return false;
+    let budget;
+    try { budget = pddRequestBudgetMs("CK 刷新请求"); }
+    catch (e) { pddLog("CK 自动刷新跳过：" + pddError(e)); return false; }
     st.lastRefreshAttempt = now; pddSave(st);
     const oldToken = st.token;
     try {
@@ -279,10 +325,14 @@ async function pddRefreshToken(st) {
             "Cookie": pddCookieLine(Object.assign({}, st.apiCookies || {}, st.cookies || {}, { PDDAccessToken: oldToken }))
         };
         if (st.antiToken) headers["anti-token"] = st.antiToken;
-        const resp = await CTX.http.post(
-            "https://api.pinduoduo.com/api/galilei/refresh/token?pdduid=" + encodeURIComponent(st.uid || "0"),
-            { headers: headers, body: JSON.stringify({ access_token: oldToken }), timeout: 20000, redirect: "follow" });
-        const body = await resp.text();
+        const got = await pddWithTimeout((async () => {
+            const r = await CTX.http.post(
+                "https://api.pinduoduo.com/api/galilei/refresh/token?pdduid=" + encodeURIComponent(st.uid || "0"),
+                { headers: headers, body: JSON.stringify({ access_token: oldToken }), timeout: budget, redirect: "follow" });
+            return { resp: r, body: await r.text() };
+        })(), budget, "CK 刷新请求");
+        const resp = got.resp;
+        const body = got.body;
         let json = null; try { json = JSON.parse(body || ""); } catch (e) {}
         const setCookie = pddHeader(resp.headers, "set-cookie");
         if (setCookie) {
@@ -327,7 +377,8 @@ async function pddCron() {
 
     if (pddIsAuthFail(indexRes.json)) {
         if (await pddRefreshToken(st)) {
-            try { indexRes = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true }); } catch (e) {}
+            try { indexRes = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true }); }
+            catch (e) { pddLog("刷新后复查异常：" + pddError(e)); }
         }
         if (pddIsAuthFail(indexRes.json)) {
             pddNotify("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
@@ -385,6 +436,9 @@ async function pddCron() {
                     if (info.state === "signed") {
                         pddNotify("今日已打卡", pddSummary(info) || "明日可继续打卡");
                         pddSaveDaily("今日已打卡", "已打卡", pddSummary(info).replace(/\n/g, " · "));
+                        st.lastRunDate = pddToday();
+                        st.lastResult = "signed";
+                        pddSave(st);
                         return;
                     }
                     if (info.state === "can") {
@@ -404,6 +458,10 @@ async function pddCron() {
         const code = pddRespCode(signRes.json);
         if (/已打卡|已签到|已签|重复/.test(msg)) {
             pddNotify("今日已打卡", (pddSummary(before) ? pddSummary(before) + "\n" : "") + msg);
+            pddSaveDaily("今日已打卡", "已打卡", pddSummary(before).replace(/\n/g, " · "));
+            st.lastRunDate = pddToday();
+            st.lastResult = "signed";
+            pddSave(st);
             return;
         }
         pddNotify(pddIsRisk(signRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
@@ -413,7 +471,7 @@ async function pddCron() {
     const signResult = (signRes.json && (signRes.json.result || {})) || {};
     const toast = String(signResult.toast || signRes.json.toast || "").trim();
 
-    await pddSleep(1000);
+    await pddSleep(Math.max(0, Math.min(1000, pddRemainingMs() - PDD_FINISH_RESERVE_MS - 1000)));
     let after = before;
     try {
         const again = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true });
@@ -442,14 +500,52 @@ function pddToday() {
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
+// 今日是否已收尾成功（已打卡/打卡成功/抽奖日跳过）。只认成功终态：
+// 失败不写 daily、lastResult 也不是 signed/draw，补签照常在 30 分钟节流后重试。
+function pddTodayDone() {
+    const today = pddToday();
+    try {
+        const d = CTX.storage.getJSON(PDD_DAILY_KEY);
+        if (d && d.date === today && PDD_DONE_STATUSES.indexOf(d.status) >= 0) return d.status;
+    } catch (_) {}
+    try {
+        const st = pddLoad();
+        if (st.lastRunDate === today && (st.lastResult === "signed" || st.lastResult === "draw")) {
+            return st.lastResult === "draw" ? "抽奖日" : "已打卡";
+        }
+    } catch (_) {}
+    return "";
+}
+
+// 补签判定（纯检查，不落盘）：到点后今日未成功、且距上次尝试满 30 分钟才跑。
+// 尝试时间改到真正拿到锁开跑时才记，免得被锁/已成功挡下的触发白烧 30 分钟节流。
 function pddCronDue() {
   const st=pddSignTime(); const n=new Date();
   if (n.getHours()*60+n.getMinutes() < st.h*60+st.m) return false;
-  const today=pddToday();
-  try { const d=CTX.storage.getJSON('pdddk_egern_daily_v1'); if (d && d.date===today) return false; } catch(_){}
-  try { const a=CTX.storage.getJSON('pdddk_egern_attempt_v1'); if (a && a.ts && n.getTime()-a.ts < 30*60*1000) return false; } catch(_){}
-  try { CTX.storage.setJSON('pdddk_egern_attempt_v1',{ts:n.getTime(),date:today}); } catch(_){}
+  if (pddTodayDone()) return false;
+  try { const a=CTX.storage.getJSON(PDD_ATTEMPT_KEY); if (a && a.ts && n.getTime()-a.ts < 30*60*1000) return false; } catch(_){}
   return true;
+}
+
+// 锁防叠跑：定时每分钟触发 + 手动入口可能撞车。锁带 TTL，进程被强杀后
+// 最多等 TTL 自动失效，不会永久卡死（storage 无 CAS，极小概率同刻双抢，靠今日节流兜底）。
+function pddAcquireLock() {
+    const now = Date.now();
+    try {
+        const cur = CTX.storage.getJSON(PDD_LOCK_KEY);
+        if (cur && cur.ts && now - cur.ts < PDD_LOCK_TTL_MS) return "";
+    } catch (_) {}
+    const id = now + "-" + Math.random().toString(36).slice(2, 10);
+    try { CTX.storage.setJSON(PDD_LOCK_KEY, { id: id, ts: now, date: pddToday() }); } catch (_) { return ""; }
+    return id;
+}
+
+function pddReleaseLock(id) {
+    if (!id) return;
+    try {
+        const cur = CTX.storage.getJSON(PDD_LOCK_KEY);
+        if (cur && cur.id === id) CTX.storage.setJSON(PDD_LOCK_KEY, { id: "", ts: 0, date: pddToday() });
+    } catch (_) {}
 }
 
 export default async function (ctx) {
@@ -458,8 +554,42 @@ export default async function (ctx) {
         try { pddCaptureRequest(ctx.request); } catch (e) { pddLog("hook 异常：" + pddError(e)); }
         return undefined;
     }
-    if (ctx.cron && !pddCronDue()) return undefined;
-    try { await pddCron(); }
-    catch (e) { pddLog("cron 异常：" + pddError(e)); pddNotify("打卡异常", pddError(e)); }
+    const isCron = !!ctx.cron;
+    if (isCron && !pddCronDue()) return undefined;
+    // 今日成功节流对定时和手动一视同仁：已收尾就不再发请求（手动只回一句状态）。
+    const done = pddTodayDone();
+    if (done) {
+        pddLog("今日已收尾（" + done + "），跳过");
+        if (!isCron) pddNotify("今日已打卡", "今天已完成（" + done + "），不再重复请求");
+        return undefined;
+    }
+    const lockId = pddAcquireLock();
+    if (!lockId) {
+        pddLog("已有打卡在跑，跳过本次触发");
+        if (!isCron) pddNotify("正在打卡", "上一次打卡还在运行，等它收尾再试");
+        return undefined;
+    }
+    PDD_DEADLINE_AT = Date.now() + PDD_INTERNAL_DEADLINE_MS;
+    let keepLock = false;
+    try {
+        // 拿到锁真正开跑才记尝试时间（仅定时：手动失败不挡到点补签）。
+        if (isCron) {
+            try { CTX.storage.setJSON(PDD_ATTEMPT_KEY, { ts: Date.now(), date: pddToday() }); } catch (_) {}
+        }
+        await pddWithTimeout(pddCron(), PDD_INTERNAL_DEADLINE_MS, "打卡整体");
+    } catch (e) {
+        pddLog("cron 异常：" + pddError(e));
+        if (e && e.code === "PDD_TIMEOUT") {
+            // 整体兜底触发说明底层还有一步没回来：保留锁到 TTL 防叠跑，
+            // 30 分钟尝试节流后补签重试。
+            keepLock = true;
+            pddNotify("打卡超时", "已在内部时限内收尾，稍后自动补签重试");
+        } else {
+            pddNotify("打卡异常", pddError(e));
+        }
+    } finally {
+        PDD_DEADLINE_AT = 0;
+        if (!keepLock) pddReleaseLock(lockId);
+    }
     return undefined;
 }
