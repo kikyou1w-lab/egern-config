@@ -3,9 +3,10 @@
 // 仅把圈X API 换成 Egern 的 ctx：$request -> ctx.request，$task.fetch -> ctx.http.post，
 // $prefs -> ctx.storage，$notify -> ctx.notify。CK 通知只首次弹、重复更新静默。
 // 用法：装模块、开解密信任证书（MITM 含 u6.y.qq.com），打开 QQ音乐进金币签到页抓 CK；
-// 每5分钟检查：签到、领可领金币、抽奖，只领已可领奖励。今日签到与抽奖完成且无待领、
-// 无异常时，25分钟内不重复全量扫描（定时金币最迟下一轮25分钟检查时领）；连续3轮无进展
-// 失败退避25分钟，手动运行不受节流限制。所有网络与抓CK读体都有硬时限，不无限挂起。
+// 每5分钟检查：签到、领可领金币、抽奖，只领已可领奖励。老板2027-01-01亲定5分钟
+// 跑一次：cron每5分钟触发、脚本不跳轮（旧版25分钟成功节流+失败退避已拆，实测把
+// 轮次拖成约30分钟一次）；不可领静默跳过，只节流重复异常通知，金币到账照记小组件
+// 并弹通知。所有网络与抓CK读体都有硬时限，不无限挂起。
 let CTX = null;
 let REQ = { url: '', headers: {}, body: '' };
 function prefsGet(key) { try { return CTX.storage.get(key); } catch (e) { return null; } }
@@ -59,9 +60,9 @@ const QTHROTTLE = 'qqmusic_qx_throttle';
 // 锁 120 秒与模块 timeout 120 对齐：正常收尾在 finally 删锁，被系统杀掉时锁也不会
 // 早于模块超时过期而放进并发轮次；cron 间隔 5 分钟，下一轮时残锁必已过期。
 const LOCK_MS = 120000;
-const OK_THROTTLE_MS = 25 * 60 * 1000;
-const FAIL_BACKOFF_MS = 25 * 60 * 1000;
-const FAIL_STREAK_LIMIT = 3;
+// 不跳轮：每5分钟 cron 都真跑。只节流重复异常通知（同签名30分钟一次），
+// 金币到账/抽奖/签到结果不受通知节流、照常弹并记小组件。
+const NOTIFY_THROTTLE_MS = 30 * 60 * 1000;
 const NO_CK_NOTIFY_MS = 6 * 60 * 60 * 1000;
 let started = 0, lease = '', day = '';
 const MINI = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
@@ -602,7 +603,7 @@ function qqSaveDaily(stats){
     updatedAt:`${today} ${z(t.getHours())}:${z(t.getMinutes())}`});}catch(e){}
 }
 
-function summarize(stats) {
+function summarize(stats, isCron) {
     const counts = {ready:0,pending:0,inactive:0,done:0,video:0,timer:0,excluded:0,tier:0};
     const tiers = new Map();
     for (const [k,t] of stats.tasks) {
@@ -638,8 +639,19 @@ function summarize(stats) {
     if (stats.later) parts.push(stats.later);
     if (stats.issues.length) parts.push('异常 ' + stats.issues.length + ' 项：' + stats.issues.slice(0,3).join('；'));
     qlog('汇总',parts.join(' ｜ ')); qqSaveDaily(stats);
-    if (stats.first || stats.paid.size || stats.draws || stats.daily.length || stats.issues.length || stats.unknown.size || stats.reconciled || stats.later) {
+    // 金币到账/抽奖/签到结果/手动运行：照常弹。纯异常/待核实/留待下轮这类
+    // 每5分钟会重复的，同签名30分钟只弹一次防刷屏（小组件上面已照记）。
+    const arrival = stats.first || stats.paid.size || stats.draws || stats.daily.length;
+    const noisy = stats.issues.length || stats.unknown.size || stats.reconciled || stats.later;
+    if (arrival || !isCron) {
         notify3('QQ音乐 · ' + VERSION, parts[0], parts.slice(1).join('\n'));
+    } else if (noisy) {
+        const sig = parts.join('|').replace(/\d+/g, '#');
+        const th = read(QTHROTTLE, {}) || {};
+        if (th.notifySig !== sig || Date.now() - (Number(th.notifyAt) || 0) >= NOTIFY_THROTTLE_MS) {
+            notify3('QQ音乐 · ' + VERSION, parts[0], parts.slice(1).join('\n'));
+            try { write(QTHROTTLE, Object.assign({}, th, { notifySig: sig, notifyAt: Date.now() })); } catch (_) {}
+        } else qlog('跳过', '重复异常通知节流中（30分钟一次），本轮已真跑并记小组件');
     }
 }
 
@@ -651,22 +663,16 @@ function today(value) {
 
 function updateThrottle(stats, data, prev) {
     try {
-        const readyLeft = Array.from(stats.tasks.entries()).some(([k, t]) => classify(t) === 'ready' && !stats.paid.has(k));
-        const clean = today(data.last_daily) && today(data.lottery_daily)
-            && !stats.issues.length && !stats.later && !stats.unknown.size && !readyLeft && stats.tasks.size > 0;
-        const progress = stats.paid.size > 0 || stats.draws > 0 || stats.daily.length > 0;
-        const sameDay = prev && prev.day === day;
-        const streak = clean || progress ? 0 : (sameDay ? Number(prev.failStreak) || 0 : 0) + 1;
+        // 只记状态不清通知节流字段；不设跳轮/退避，下一轮5分钟照常真跑。
+        const cur = read(QTHROTTLE, {}) || {};
         write(QTHROTTLE, {
             day: day,
-            okAt: clean ? Date.now() : 0,
-            failStreak: streak,
-            backoffUntil: streak >= FAIL_STREAK_LIMIT ? Date.now() + FAIL_BACKOFF_MS : 0,
+            lastRunAt: Date.now(),
             ckUpdatedAt: Number(data.updated_at) || 0,
-            noCkNotifyAt: Number(prev && prev.noCkNotifyAt) || 0
+            noCkNotifyAt: Number(cur.noCkNotifyAt || (prev && prev.noCkNotifyAt)) || 0,
+            notifySig: cur.notifySig || '',
+            notifyAt: Number(cur.notifyAt) || 0
         });
-        if (clean) qlog('节流', '今日已完成且无待领，25分钟内不再全量扫描');
-        else if (streak >= FAIL_STREAK_LIMIT) qlog('节流', '连续' + streak + '轮无进展，退避25分钟');
     } catch (_) {}
 }
 
@@ -682,17 +688,7 @@ async function run(isCron) {
         return;
     }
     started = Date.now(); day = businessDay();
-    if (isCron && throttle.day === day && Number(throttle.ckUpdatedAt) === (Number(data.updated_at) || 0)) {
-        if (throttle.okAt && today(data.last_daily) && today(data.lottery_daily)
-            && started - Number(throttle.okAt) < OK_THROTTLE_MS) {
-            qlog('跳过', '今日已完成且无待领，节流中，约' + Math.ceil((OK_THROTTLE_MS - (started - Number(throttle.okAt))) / 60000) + '分钟后复查定时金币');
-            return;
-        }
-        if (Number(throttle.backoffUntil) > started) {
-            qlog('跳过', '连续失败退避中，约' + Math.ceil((Number(throttle.backoffUntil) - started) / 60000) + '分钟后重试');
-            return;
-        }
-    }
+    // 老板亲定5分钟跑一次：cron不跳轮，旧版okAt/backoffUntil残留值一律忽略。
     const since = started - Number(prefsGet(LOCK) || 0);
     if (since >= 0 && since < LOCK_MS) { qlog('跳过','上一轮还在运行'); return; }
     lease = String(started);
@@ -739,7 +735,7 @@ async function run(isCron) {
     } finally {
         // 收尾永不抛错：汇总失败只记日志，锁必删，不再误弹「本轮中止」。
         try { updateThrottle(stats, data, throttle); } catch (_) {}
-        try { summarize(stats); } catch (e) { qlog('异常', '汇总失败：' + errText(e)); }
+        try { summarize(stats, isCron); } catch (e) { qlog('异常', '汇总失败：' + errText(e)); }
         qlog('运行','任务结束');
         if (String(prefsGet(LOCK)) === lease) prefsRemove(LOCK);
     }
