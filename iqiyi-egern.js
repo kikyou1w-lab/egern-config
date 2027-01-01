@@ -4,11 +4,16 @@
 // 2027-01-01 修 +0：旧版只摇1次且参数不全、摇前查值当今日获得、结果被小组件截断；
 // 现补全参数连摇到次数用完、补白金/抽奖、全部跑完复查今日成长值，原因写进小组件。
 // 成长值本身靠观看等任务，上游现行脚本也无自动做成长任务接口，拿不到时如实显示原因。
+// 2027-01-01 加等级权益月领：V5 起每月可领 VIP 红包（赠好友用，进我的资产），
+// 接口 act.vip.iqiyi.com/level-right/red/gen（上游 iqiyiRed 同款，B000205=本月已领）；
+// V7 另每月试 level-right/receive 升级星钻（Sitoi 同款）。每月只领一次、已领静默、
+// 失败 6 小时节流且同月只报一次。红包码不保存不通知，只报已领。点播券 2026-09 已停发不做。
 // 用法：装模块、开解密信任证书，打开爱奇艺进会员页一次抓 CK；每天 8:10 自动跑。
 // 2026-12-31 修超时/收尾/节流：单请求限时含读正文、整体截止+硬兜底、
 // 今日成功锁与运行锁对 cron/手动全入口生效，失败不写 daily（小组件按 daily 日期判已签）。
 const NAME="爱奇艺",DEF_H=8,DEF_M=10;
-const STATE_KEY="iqiyi_egern_state_v1",DAILY_KEY="iqiyi_egern_daily_v1",ATTEMPT_KEY="iqiyi_egern_attempt_v1";
+const STATE_KEY="iqiyi_egern_state_v1",DAILY_KEY="iqiyi_egern_daily_v1",ATTEMPT_KEY="iqiyi_egern_attempt_v1",MONTHLY_KEY="iqiyi_egern_monthly_v1";
+const MONTHLY_FAIL_MS=6*60*60*1000; // 月领失败节流：6 小时内不重试
 // 单请求 10s（含 text），整体截止 90s 收缩后续预算，硬兜底 100s 保证收尾，
 // 模块 timeout 120s 在其外层，内部先收尾不被 Egern 杀掉。
 const REQ_TIMEOUT_MS=10000,OVERALL_MS=90000,HARD_MS=100000,RUN_LOCK_MS=120000,RETRY_MS=30*60*1000;
@@ -73,14 +78,16 @@ function writeAttempt(S,result,running){
 }
 function release(S,result){if(S.acquired)writeAttempt(S,S.hardTimedOut?"timeout":result,false);}
 
-async function getJSON(S,url,cookie,referer,label){
+async function getJSON(S,url,cookie,referer,label,postBody){
   const budget=Math.min(REQ_TIMEOUT_MS,S.deadline-Date.now());
   if(budget<MIN_BUDGET_MS)throw timeoutError(label+"（整体时间不足）");
   const reqDeadline=Date.now()+budget;
-  const resp=await withTimeout((async()=>S.ctx.http.get(url,{headers:{"Accept":"application/json, text/plain, */*",
+  const headers={"Accept":"application/json, text/plain, */*",
     "Accept-Language":"zh-CN,zh-Hans;q=0.9","Cookie":cookie,"Referer":referer,
-    "User-Agent":"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"},
-    timeout:budget,redirect:"follow"}))(),budget,label);
+    "User-Agent":"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"};
+  if(postBody)headers["Content-Type"]="application/x-www-form-urlencoded";
+  const opt={headers:headers,timeout:budget,redirect:"follow"};if(postBody)opt.body=postBody;
+  const resp=await withTimeout((async()=>postBody?S.ctx.http.post(url,opt):S.ctx.http.get(url,opt))(),budget,label);
   // 读正文同样限时：只限请求头、正文挂住是原超时根因
   const textBudget=reqDeadline-Date.now();
   if(textBudget<=0)throw timeoutError(label+"读取响应");
@@ -165,6 +172,55 @@ async function draw(S,st){
   }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";}
   return{prizes,msg};
 }
+// 等级权益月领：V5+ 每月 VIP 红包（赠好友），V7 另试升级星钻。
+// 本月已领（本地记录或服务端 B000205）静默不报；成功报一行；失败 6 小时节流、
+// 同月 cron 只报第一次（手动重试仍报结果）。红包码不存不报，只记已领月份。
+async function levelRight(S,st,level){
+  const lv=Number(level)||0;
+  if(lv<5)return{txt:""};
+  const d=new Date(),month=d.getFullYear()+"-"+z2(d.getMonth()+1);
+  let m=sGet(S,MONTHLY_KEY)||{};
+  if(m.month!==month)m={month:month};
+  const needRed=!m.redDone,needStar=lv>=7&&!m.starDone;
+  if(!needRed&&!needStar)return{txt:""};
+  if(m.lastFailTs&&Date.now()-m.lastFailTs<MONTHLY_FAIL_MS)return{txt:""};
+  if(budgetLeft(S)<LOTTERY_MIN_MS)return{txt:""};
+  const p1=encodeURIComponent(st.cookies.P00001),parts=[];
+  let failed="";
+  if(needRed){
+    try{
+      const r=await getJSON(S,"https://act.vip.iqiyi.com/level-right/red/gen?fv=b75a9b2a7d208020&P00001="+p1,
+        ckLine(st.cookies),"https://vip.iqiyi.com/","领等级红包");
+      mergeSetCookie(S,st,r.setCookie);
+      const code=r.json&&r.json.code;
+      if(code==="A00000"){m.redDone=true;m.redAt=today();parts.push("等级权益：本月 VIP 红包已领（赠好友用，在会员资产里）");}
+      else if(code==="B000205"){m.redDone=true;m.redAt=today();} // 本月已领，静默
+      else failed="VIP红包 "+(code||("HTTP "+r.status))+" "+((r.json&&r.json.msg)||"");
+    }catch(e){if(S.finished)return{txt:""};failed="VIP红包 "+((e&&e.message)||"请求失败");}
+  }
+  if(needStar&&!S.finished&&budgetLeft(S)>=LOTTERY_MIN_MS){
+    try{
+      const r=await getJSON(S,"https://act.vip.iqiyi.com/level-right/receive",
+        ckLine(st.cookies),"https://vip.iqiyi.com/","领星钻权益",
+        "code=k8sj74234c683f&P00001="+p1);
+      mergeSetCookie(S,st,r.setCookie);
+      const code=r.json&&r.json.code,msg=String((r.json&&r.json.msg)||"");
+      if(code==="A00000"){m.starDone=true;m.starAt=today();parts.push("等级权益：V7 星钻权益已领"+(msg?"（"+msg+"）":""));}
+      else if(/已领|已申请|已升级|重复/.test(msg)){m.starDone=true;m.starAt=today();}
+      else failed=(failed?failed+"；":"")+"星钻权益 "+(code||("HTTP "+r.status))+" "+msg;
+    }catch(e){if(S.finished)return{txt:""};failed=(failed?failed+"；":"")+"星钻权益 "+((e&&e.message)||"请求失败");}
+  }
+  if(failed){
+    m.lastFailTs=Date.now();m.lastFail=failed;
+    const firstFail=!m.failNotified;m.failNotified=true;
+    sSet(S,MONTHLY_KEY,m);
+    if(firstFail||!S.isCron)parts.push("等级权益领取失败："+failed+"（已节流，稍后自动重试）");
+  }else{
+    delete m.lastFailTs;delete m.lastFail;
+    sSet(S,MONTHLY_KEY,m);
+  }
+  return{txt:parts.join("\n")};
+}
 async function run(S){
   const acq=acquire(S);
   if(!acq.ok){
@@ -201,6 +257,7 @@ async function run(S){
       result="invalid";return result;}
     const d0=info.json.data||{};
     const beforeGain=Number(d0.todayGrowthValue)||0;
+    const mr=await levelRight(S,st,d0.level);if(S.finished)return result="aborted";
     const pl=await platinum(S,st);if(S.finished)return result="aborted";
     const dr=await draw(S,st);if(S.finished)return result="aborted";
     // 全部跑完复查：今日成长值以复查为准（旧版拿摇前的值，永远可能+0）
@@ -219,9 +276,10 @@ async function run(S){
       "今日成长值 +"+todayGain+(d.deadline?" · 到期 "+d.deadline:""),
       "白金抽奖："+platTxt,"抽奖："+drawTxt];
     if(reason)lines.push(reason);
+    if(mr.txt)lines.push(mr.txt);
     const prizes=[].concat(pl.gifts,dr.prizes);
     const gain=todayGain>0?"成长值 +"+todayGain:(prizes.length?prizes[0]:"成长值 +0");
-    const extra="白金:"+platTxt+" · 抽奖:"+drawTxt+(reason?" · "+reason:"")+
+    const extra="白金:"+platTxt+" · 抽奖:"+drawTxt+(mr.txt?" · "+mr.txt.replace(/\n/g," · "):"")+(reason?" · "+reason:"")+
       " · VIP"+(d.level??"-")+" 成长值"+(d.growthvalue??"-")+" 今日+"+todayGain;
     if(S.finished)return result="aborted"; // 硬兜底已收尾，不再落盘冒充成功
     saveSuccess(S,gain,extra);
