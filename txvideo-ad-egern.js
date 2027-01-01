@@ -3,6 +3,10 @@
 // bodyBytes 二进制改写），2026-12-30 内置原文（sha256 1c8d1129…），本文件只做环境垫片。
 // 修复真机超时: 旧版每次运行先联网拉原脚本(最长15秒)+内部等 $done(25秒)，叠加超过模块
 // 30 秒上限被 Egern 终止；现原脚本内置、同步执行同步收尾，无网络等待。
+// 2027-01-01b 净化-请求/rdelivery 仍超时(09:39 真机): 两条入口卡在读 body 本身,
+// 1.5 秒限时没救回来。彻底治: 模块撤掉这两条入口; 脚本再加防线——请求侧与
+// rdelivery 一律不读 body、立刻放行(老模块缓存调到新脚本也不挂)。响应侧三条
+// 保留净化, 读 body 限时 0.7 秒、改写死线 1.2 秒、模块 timeout 5 秒。
 // 2027-01-01a 净化-请求超时: 请求侧大包/无广告函数名快速放行, 读 body 限时 1.5 秒,
 // 改写死线 2.5 秒, 请求入口 max_size 降 1MB(超限 Egern 直接放行不进脚本)。
 // 2026-12-31b 残余超时复查: 读 body 的限时定时器没清(成功也要等它到期, 运行时可能
@@ -121,7 +125,7 @@ function __txOriginal() {
     for (let i = 0; i < n; i++) if (len[i]) sym[offs[len[i]]++] = i;
     return { count: count, sym: sym };
   }
-  const MAX_INFLATE = 8388608; // 解压上限 8MB: 超出抛错原样放行, 防 gzip 炸弹挂死
+  const MAX_INFLATE = 4194304; // 解压上限 4MB: 超出抛错原样放行, 防 gzip 炸弹挂死
   function inflate(src, start) {
     let ip = start, bb = 0, bc = 0, op = 0, out = new Uint8Array(Math.min(src.length * 4 + 4096, MAX_INFLATE));
     function room(n) {
@@ -801,7 +805,7 @@ function __txOriginal() {
   function main() {
     const url = $request.url || "", host = (url.split("/")[2] || "").split(":")[0];
     const isResp = typeof $response !== "undefined" && $response !== null;
-    DEADLINE = Date.now() + 2500;
+    DEADLINE = Date.now() + 1200;
     try {
       if (!isResp) {
         const b = host === "i.video.qq.com" ? toU8($request.bodyBytes) : null;
@@ -847,7 +851,11 @@ export default async function (ctx) {
   try {
     const isResp = !!ctx.response;
     const url = String((ctx.request && ctx.request.url) || '');
-    const isText = url.indexOf('rdelivery.qq.com') >= 0;
+    // 2027-01-01b 防线: 请求侧与 rdelivery 绝不读 body、立刻放行。
+    // 这两条入口真机卡在读 body 本身挂满 timeout, 模块已撤掉; 老模块缓存
+    // 若调到本脚本, 这里同步返回, 不留悬挂 Promise/定时器。
+    if (!isResp || url.indexOf('rdelivery.qq.com') >= 0) return undefined;
+    const isText = false;
     let bytes = null;
     // 只读当前脚本类型对应的 body，另一侧不读，避免等流挂住
     // 2026-12-31 真机 iacc 仍超时: 给读 body 加限时, 超时立刻原样放行不挡 App。
@@ -862,29 +870,15 @@ export default async function (ctx) {
       try {
         return await Promise.race([
           obj.arrayBuffer(),
-          new Promise(r => { timer = setTimeout(() => r(null), 1500); })
+          new Promise(r => { timer = setTimeout(() => r(null), 700); })
         ]);
       } catch (e) { return null; }
       finally { if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer); }
     };
     bytes = await readBody(isResp ? ctx.response : ctx.request);
-    // 2027-01-01 净化-请求仍超时: 请求侧只处理广告函数请求(小包)。大包/头部扫不到
-    // 广告函数名的普通请求直接放行, 不整包 gunzip+解析; gzip 大包同样放行。
-    if (!isResp && bytes) {
-      const bl0 = bytes.byteLength != null ? bytes.byteLength : bytes.length;
-      if (bl0 > 1048576) return undefined;
-      const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-      const gz = u8[0] === 0x1f && u8[1] === 0x8b;
-      if (gz && bl0 > 262144) return undefined;
-      if (!gz) {
-        const head = new TextDecoder('utf-8', { fatal: false }).decode(u8.subarray(0, Math.min(bl0, 8192)));
-        const marks = ['GetSplash','GetPushAd','GetSpeedPanelAd','GetSlotAdData','GetSearchAdData','GetDownloadAdData','GetAds','GetUnifiedRefreshAds','InPlayTouchpoints','GetPromotionHub','getUpgradeDialogData','getHomeGrowPopupUrl','GetRewardPendant','GetPersonalCenterAdData','getNaviPage'];
-        if (!marks.some(m => head.indexOf(m) >= 0)) return undefined;
-      }
-    }
     const blen = bytes ? (bytes.byteLength != null ? bytes.byteLength : bytes.length) : 0;
-    // 没读到/读超时/空 body/超 4MB(max_size 之外再兜一层): 原样放行, 不改写也不等待
-    if (!bytes || !blen || blen > 4194304) return undefined;
+    // 没读到/读超时/空 body/超 2MB(max_size 之外再兜一层): 原样放行, 不改写也不等待
+    if (!bytes || !blen || blen > 2097152) return undefined;
     const dec = b => { try { return new TextDecoder('utf-8', { fatal: false }).decode(b); } catch (e) { return ''; } };
     const G = globalThis;
     G.$request = {
