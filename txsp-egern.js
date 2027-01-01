@@ -5,7 +5,7 @@
 // 每天 8:25 自动签到领 V力值。顺序（老板定）：先用已存 CK 签到，成功/已签不刷新；
 // 鉴权失败才用 refresh_token 刷新 vusession 后重试一次，刷新也失败才提示重抓，降低风控。
 const NAME="腾讯视频",DEF_H=8,DEF_M=25;
-const STATE_KEY="txsp_egern_state_v1",DAILY_KEY="txsp_egern_daily_v1",ATTEMPT_KEY="txsp_egern_attempt_v1",NOTIFY_KEY="txsp_egern_notify_v1";
+const STATE_KEY="txsp_egern_state_v1",DAILY_KEY="txsp_egern_daily_v1",ATTEMPT_KEY="txsp_egern_attempt_v1",NOTIFY_KEY="txsp_egern_notify_v1",SUCCESS_NOTIFY_KEY="txsp_egern_success_notify_v1";
 const REFRESH_URL="https://pbaccess.video.qq.com/trpc.anywhere_door.account.Account/Refresh?vplatform=5";
 const CHECKIN_URL="https://vip.video.qq.com/rpc/trpc.new_task_system.task_system.TaskSystem/CheckIn?rpc_data=%7B%7D";
 const UA="Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -39,6 +39,14 @@ function notifyFail(t,b,sigOverride){const sig=sigOverride||(t+"|"+String(b||"")
   if(IS_CRON&&rec&&rec.date===today())return;
   try{CTX.storage.setJSON(NOTIFY_KEY,{sig:sig,ts:now,date:today()});}catch(e){}
   notify(t,b);}
+// 成功通知节流(2027-01-01): 并行抓取都验证通过时连弹两次(10:08 V力值+5/今日已签到)。
+// 同一 CK 签名10分钟内只弹1次;记录单独存,clearFailState 清失败节流不会把它清掉。
+// 先写记录再弹,后到的并行入口读到记录直接静默。
+function notifySuccessOnce(tid,body){const now=Date.now();let rec=null;
+  try{rec=CTX.storage.getJSON(SUCCESS_NOTIFY_KEY);}catch(e){}
+  if(rec&&rec.tid===tid&&now-(rec.ts||0)<10*60*1000)return false;
+  try{CTX.storage.setJSON(SUCCESS_NOTIFY_KEY,{tid:tid,ts:now});}catch(e){}
+  notify("CK 获取成功","登录凭证已验证可用，"+body);return true;}
 function clearFailState(){try{CTX.storage.setJSON(NOTIFY_KEY,{});}catch(e){}
   try{CTX.storage.setJSON(ATTEMPT_KEY,{ts:0,date:today()});}catch(e){}}
 function authBackoff(){try{CTX.storage.setJSON(ATTEMPT_KEY,{ts:Date.now()+5.5*3600*1000,date:today()});}catch(e){}}
@@ -88,14 +96,21 @@ async function capture(req){
     return;}
   const tid=tokenId(m);
   if(st.lastVerifyFail&&st.lastVerifyFail.tid===tid&&Date.now()-st.lastVerifyFail.ts<30*60*1000)return;
+  // 并行防重(2027-01-01): 进小程序时多条 pbaccess 请求并行触发,旧版都读到未验证状态,
+  // 各自试签各弹一次成功。验证前同步占位(claim),后到的并行入口直接静默不重复验证;
+  // 已验证可用(同签名)同样静默。占位90秒过期,验证卡死也不会永久挡住重抓。
+  if(st.verified&&st.verifiedTid===tid&&!st.needRecapture)return;
+  if(st.verifyClaim&&Date.now()-(st.verifyClaim.ts||0)<90*1000)return;
   st.cookies=m;st.full=true;st.verified=false;st.needRecapture=true;st.updatedAt=Date.now();
+  st.verifyClaim={tid:tid,ts:Date.now()};
   CTX.storage.setJSON(STATE_KEY,st);
   const r=await runInternal();
-  const st2=load();
+  const st2=load();delete st2.verifyClaim;
   if(r.ok){
-    st2.verified=true;st2.needRecapture=false;delete st2.lastVerifyFail;
+    const already=st2.verified&&st2.verifiedTid===tid&&!st2.needRecapture;
+    st2.verified=true;st2.verifiedTid=tid;st2.verifiedAt=Date.now();st2.needRecapture=false;delete st2.lastVerifyFail;
     CTX.storage.setJSON(STATE_KEY,st2);clearFailState();
-    notify("CK 获取成功","登录凭证已验证可用，"+r.body);
+    if(!already)notifySuccessOnce(tid,r.body);
   }else{
     st2.verified=false;st2.needRecapture=true;
     st2.lastVerifyFail={tid:tid,ts:Date.now()};
@@ -182,7 +197,7 @@ async function runInternal(){
 async function run(){
   const r=await runInternal();
   if(r.ok){
-    const st=load();st.verified=true;st.needRecapture=false;delete st.lastVerifyFail;
+    const st=load();st.verified=true;st.verifiedTid=tokenId(st.cookies||{});st.verifiedAt=Date.now();st.needRecapture=false;delete st.lastVerifyFail;delete st.verifyClaim;
     CTX.storage.setJSON(STATE_KEY,st);clearFailState();
     notify(r.title,r.body);
   }else notifyFail(r.title,r.body,r.verdict==="auth"?"auth:"+tokenId((load().cookies)||{}):null);
