@@ -4,7 +4,8 @@ author: "kikyou1w-lab"
 scriptings:
   - generic:
       name: "proxyhub-probe-widget"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget.js"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget.js?v=20270101a"
       timeout: 20
+      update_interval: 600
 widgets:
   - name: "proxyhub-probe-widget"

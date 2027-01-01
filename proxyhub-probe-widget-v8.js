@@ -4,7 +4,8 @@
 // 左卡占满（右边格子已去掉）：24h请求/域名请求/新域名/今日播放/刷新时间；
 // 原行恢复并标注：域名一 xing8.kdns.fr（请求数照旧），域名二 kikyou.loc.cc 单独一行；
 // 余额小组件的域名 xing.xwx.me（到期永久）口径不变，不在此显示以免混淆。
-// 状态胶囊：错误0「● 正常」绿，有错误红。
+// 状态胶囊：数据超过24小时未更新显示橙色「● 数据停更于MM-DD」不显示正常；
+// 数据新鲜时错误0「● 正常」绿，有错误红。刷新时间带日期。数据源不变。
 
 export default async function(ctx) {
   const API = 'https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe.json';
@@ -57,14 +58,14 @@ export default async function(ctx) {
     type: 'stack', direction: 'row', alignItems: 'center', gap: 8,
     children: [
       { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5,
-        backgroundColor: GREEN, children: [{ type: 'spacer' }] },
+        backgroundColor: pillColor, children: [{ type: 'spacer' }] },
       { type: 'text', text: name, font: { size: 16, weight: 'bold' },
         textColor: INK, maxLines: 1 },
       { type: 'spacer' },
       { type: 'stack', direction: 'row', alignItems: 'center',
         padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: CARD,
         children: [{ type: 'text', text: pillText,
-          font: { size: 13, weight: 'bold' }, textColor: pillColor, maxLines: 1 }] },
+          font: { size: 13, weight: 'bold' }, textColor: pillColor, maxLines: 1, minScale: 0.7 }] },
     ],
   });
   const line = (label, value) => ({
@@ -104,13 +105,19 @@ export default async function(ctx) {
   const zoneReq = d.zone_requests_24h || 0;
   const plays = d.plays_today || {};
   const updated = d.updated_at || '';
-  const updTime = updated.length >= 16 ? updated.slice(11, 16) : updated;
+  const updTime = updated.length >= 16 ? updated.slice(5, 16) : updated;
   const ok = err === 0;
+  // 数据停更判定: updated_at 形如 '2026-12-26 09:40'(本地时间), 超24小时或解析不了算停更
+  const updMs = updated ? Date.parse(updated.replace(' ', 'T') + (updated.length === 16 ? ':00' : '')) : NaN;
+  const stale = !isFinite(updMs) || (Date.now() - updMs > 24 * 60 * 60 * 1000);
+  const staleText = '数据停更于' + (updated.length >= 10 ? updated.slice(5, 10) : '未知日期');
+  const ORANGE = '#FF9500';
 
   const base = { type: 'widget', url: PANEL_URL, backgroundColor: BG,
     refreshAfter: refreshAfter };
-  const head = header('ProxyHub 探针', ok ? '● 正常' : '● 错误 ' + err,
-    ok ? GREEN : '#FF3B30');
+  const head = header('ProxyHub 探针',
+    stale ? '● ' + staleText : (ok ? '● 正常' : '● 错误 ' + err),
+    stale ? ORANGE : (ok ? GREEN : '#FF3B30'));
   const cards = {
     type: 'stack', direction: 'row', gap: 8, alignItems: 'center',
     children: [
@@ -132,7 +139,7 @@ export default async function(ctx) {
   if (ctx.widgetFamily === 'accessoryRectangular' || ctx.widgetFamily === 'accessoryInline') {
     return { type: 'widget', url: PANEL_URL, children: [{
       type: 'text',
-      text: 'CF探针 请求 ' + fmt(req) + ' · ' + (ok ? '正常' : '错误 ' + err),
+      text: 'CF探针 请求 ' + fmt(req) + ' · ' + (stale ? staleText : (ok ? '正常' : '错误 ' + err)),
       font: { size: 'headline', weight: 'semibold' } }] };
   }
   if (ctx.widgetFamily === 'systemSmall') {

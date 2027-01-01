@@ -5,12 +5,14 @@ icon: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/combined
 scriptings:
   - generic:
       name: "ProxyHub探针"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v8.js?v=20261216c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v8.js?v=20270101a"
       timeout: 20
+      update_interval: 600
   - generic:
       name: "FurryBox余额"
       script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/furrybox-balance-widget-v3.js?v=20261212c"
       timeout: 20
+      update_interval: 600
 widgets:
   - name: "ProxyHub探针"
   - name: "FurryBox余额"
