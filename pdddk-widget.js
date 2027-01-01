@@ -1,8 +1,8 @@
-// 拼多多小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每小时刷新
+// 拼多多小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新
 // 数据来自 pdddk-egern.js 写入的 storage（pdddk_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 export default async function (ctx) {
   const KEY = 'pdddk_egern_daily_v1';
-  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+900*1000,_mid.getTime())).toISOString();
+  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+600*1000,_mid.getTime())).toISOString();
   let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {} if(!d||typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) d=null;
   let ck = null; try { ck = ctx.storage.getJSON('pdd_egern_state_v1'); } catch (_) {}
   if (!ck) { try { ck = ctx.storage.get('pdd_egern_state_v1'); } catch (_) {} }
@@ -37,7 +37,7 @@ export default async function (ctx) {
     body = [big('今日未签', '等 ' + signTime, '#FF9500'),
       line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
   }
-  body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每小时刷新'));
+  body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',
       text: isToday ? (gain || '已签') : '未签', font: { size: 'caption1', weight: 'bold' } }] };

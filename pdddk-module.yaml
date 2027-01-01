@@ -45,7 +45,7 @@ scriptings:
       update_interval: 3600
   - generic:
       name: "拼多多今日打卡"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-widget.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-widget.js?v=20270101a"
       timeout: 20
       update_interval: 3600
 

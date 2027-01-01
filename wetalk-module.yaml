@@ -25,31 +25,31 @@ scriptings:
   - http_request:
       name: "WeTalk抓CK"
       match: "^https://api\\.wetalkapp\\.com/app/[^?]+(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
       body_required: true
       timeout: 10
       update_interval: 3600
   - http_response:
       name: "WeTalk存邀请码"
       match: "^https://api\\.wetalkapp\\.com/app/(getInviteCode|getProfile|queryBalanceAndBonus)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
       body_required: true
       timeout: 10
       update_interval: 3600
   - schedule:
       name: "WeTalk签到与5次视频"
       cron: "6,16,27,37,48,57 * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
       timeout: 600
       update_interval: 3600
   - generic:
       name: "WeTalk签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
       timeout: 600
       update_interval: 3600
   - generic:
       name: "WeTalk今日奖励"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-widget.js?v=20261231a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-widget.js?v=20270101a"
       timeout: 20
       update_interval: 3600
 

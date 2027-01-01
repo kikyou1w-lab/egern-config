@@ -148,6 +148,15 @@ function wtLoad(ctx) {
 }
 function wtSave(ctx, store) { ctx.storage.setJSON(WT_STORE, store); }
 function wtSleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+// 整轮时限(2027-01-01 补残留): 随机等待+视频间隔+请求叠加曾无总预算,
+// 现在整轮540秒先于模块600收尾, 睡眠与单请求都按剩余预算封顶。
+let WT_DEADLINE_AT = 0;
+function wtRemainingMs() { return WT_DEADLINE_AT ? WT_DEADLINE_AT - Date.now() : Infinity; }
+function wtSleepCapped(ms, reserveMs) {
+  const left = wtRemainingMs() - (reserveMs || 30000);
+  if (!(left > 0)) return Promise.resolve();
+  return wtSleep(Math.min(ms, left));
+}
 function wtAccountId(raw) { return MD5((raw.callpin || '') + '|' + (raw.uniquedeviceid || '')).slice(0, 12); }
 function wtAmount(result, fallback) {
   if (result && result.bonus !== undefined) return result.bonus;
@@ -163,10 +172,18 @@ async function wtRequest(ctx, account, path, extra) {
   // 圈X版默认走 Proxy 策略、被拒(100008)切直连；Egern 没有同名策略，
   // 这里默认不指定 policy（跟随 Egern 规则分流），被拒后切 DIRECT 直连并记住。
   if (account.policy === 'direct') options.policy = 'DIRECT';
-  const text = await Promise.race([(async()=>{const resp=await ctx.http.get(WT_HOST + path + '?' + query, options);return await resp.text();})(),new Promise((_,rej)=>setTimeout(()=>rej(new Error('请求超时')),15000))]);
+  // 2027-01-01 修 resp 未定义: resp 原先只在 race 内层作用域, 外层引用必抛
+  // Can't find variable: resp, 网络正常也误报失败。状态码提到外层。
+  const budget = Math.max(1000, Math.min(15000, wtRemainingMs() - 5000));
+  let status = 0, text = '';
+  let raceTimer = null;
+  try {
+    text = await Promise.race([(async()=>{const resp=await ctx.http.get(WT_HOST + path + '?' + query, options);status=resp.status;return await resp.text();})(),
+      new Promise((_,rej)=>{ raceTimer=setTimeout(()=>rej(new Error('请求超时')),budget); })]);
+  } finally { if (raceTimer) clearTimeout(raceTimer); }
   let obj;
-  try { obj = JSON.parse(text || '{}'); } catch (_) { throw new Error(`HTTP ${resp.status}，响应不是 JSON`); }
-  if (resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
+  try { obj = JSON.parse(text || '{}'); } catch (_) { throw new Error(`HTTP ${status}，响应不是 JSON`); }
+  if (status !== 200) throw new Error(`HTTP ${status}`);
   if (obj.retcode !== undefined && obj.retcode !== 0) {
     const error = new Error(obj.retmsg || '业务请求失败');
     error.code = obj.retcode;
@@ -265,7 +282,7 @@ async function wtExecute(ctx, id, account, store) {
       messages.push(`视频 ${i}/5：${wtError(e)}`);
       break;
     }
-    if (i < WT_VIDEO_COUNT) await wtSleep(18000 + Math.floor(Math.random() * 29000)); // 视频间隔18~47秒随机
+    if (i < WT_VIDEO_COUNT) await wtSleepCapped(18000 + Math.floor(Math.random() * 29000), 60000); // 视频间隔18~47秒随机
   }
   messages.push(`视频合计：成功 ${videoOK}/5，+${videoCoins.toFixed(4)} Coins`);
   const code = ctx.storage.get(WT_INVITER) || '';
@@ -315,7 +332,7 @@ async function wtRandomGate(ctx) {
     if (idx < 0 || plan.times[idx] > nowMin) return false; // 没到点，静默退出
     plan.done[idx] = true; // 先记账防重复触发，再随机等一会儿
     ctx.storage.setJSON(WT_PLAN, plan);
-    await wtSleep(25000 + Math.floor(Math.random() * 460000));
+    await wtSleepCapped(25000 + Math.floor(Math.random() * 215000), 180000); // 随机等25~240秒,给任务留180秒
     return true;
   } catch (e) {
     console.log('[wetalk] 随机门异常，直接执行：' + wtError(e));
@@ -457,13 +474,19 @@ export default async function (ctx) {
   }
   // 定时 / 手动脚本：签到 + 视频奖励
   let shouldNotify = true; // 手动照常弹
+  WT_DEADLINE_AT = Date.now() + 540000;
   try {
     if (ctx.cron) {
       if (!(await wtRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
       shouldNotify = wtClaimDailyNotify(ctx); // 每天3次只弹第一次
     }
-    await wtTask(ctx, shouldNotify);
+    let raceTimer = null;
+    try {
+      await Promise.race([wtTask(ctx, shouldNotify),
+        new Promise((_, rej) => { raceTimer = setTimeout(() => rej(new Error('任务总时限超时，提前收尾')), Math.max(1000, wtRemainingMs())); })]);
+    } finally { if (raceTimer) clearTimeout(raceTimer); }
   }
   catch (e) { if (shouldNotify) wtNotify(ctx, '任务异常', wtError(e)); else console.log('[wetalk] 任务异常（今日已弹过，静默）：' + wtError(e)); }
+  finally { WT_DEADLINE_AT = 0; }
   return undefined;
 }

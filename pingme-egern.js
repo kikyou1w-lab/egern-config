@@ -499,7 +499,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
   }
   const store = pmLoad(ctx);
   const ids = Object.keys(store);
-  if (!ids.length) { if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '需要先获取 CK', '打开 PingMe 进「我的」页，等待余额加载完成'); return { attempted: true }; }
+  if (!ids.length) { if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '未抓到任何账号', '请打开 PingMe 进「我的」页等待余额加载完成触发抓包; 若已进过仍提示, 检查 MITM 包含为纯域名 api.pingmeapp.net'); return { attempted: true }; }
   const output = [];
   let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false, anyExhausted = false, authFailed = false;
   for (let i = 0; i < ids.length; i++) {
@@ -623,11 +623,12 @@ export default async function (ctx) {
       const url = String(ctx.request.url || '');
       let raw = {};
       if (url.indexOf('?') >= 0) raw = pmParse(url.split('?')[1].split('#')[0]);
-      if (!raw.callpin) {
+      if (!raw.callpin || !raw.uniquedeviceid) {
+        // 参数可能拆在 query 与 body 两处: 合并再判, 别因缺一处整段丢弃误报未抓到
         try { bodyText = await pmRace(ctx.request.text(), PM_CAPTURE_TIMEOUT_MS, '读请求'); } catch (_) { bodyText = ''; }
-        if (bodyText) raw = pmParse(bodyText);
+        if (bodyText) { const fromBody = pmParse(bodyText); Object.keys(fromBody).forEach(k => { if (!raw[k]) raw[k] = fromBody[k]; }); }
       }
-      if (!raw.callpin || !raw.uniquedeviceid || !raw.email) {
+      if (!raw.callpin || !raw.uniquedeviceid) {
         // 抓取范围已扩到全部接口：参数不全的请求静默忽略；带 callpin 的把新字段合并进已存账号（自动刷新）
         if (raw.callpin) {
           const store0 = pmLoad(ctx);
@@ -646,7 +647,7 @@ export default async function (ctx) {
       const id = pmAccountId(raw);
       const isNew = !store[id];
       const policy = store[id] && store[id].policy;
-      store[id] = { raw, headers: captured.headers, ua: captured.ua, label: pmDecode(raw.email), updatedAt: Date.now() };
+      store[id] = { raw, headers: captured.headers, ua: captured.ua, label: raw.email ? pmDecode(raw.email) : 'PingMe账号', updatedAt: Date.now() };
       if (policy) store[id].policy = policy;
       pmSave(ctx, store);
       if (isNew) pmNotify(ctx, 'CK 已获取', `${store[id].label}\n账号数：${Object.keys(store).length}`); // 重复更新静默，不弹通知防刷屏

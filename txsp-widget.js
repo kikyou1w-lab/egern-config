@@ -1,8 +1,8 @@
-// 腾讯视频小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每小时刷新
+// 腾讯视频小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新
 // 数据来自 签到脚本 写入的 storage（txsp_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 export default async function (ctx) {
   const KEY = 'txsp_egern_daily_v1';
-  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+900*1000,_mid.getTime())).toISOString();
+  const _mid=new Date();_mid.setHours(24,1,0,0);const refreshAfter=new Date(Math.min(Date.now()+600*1000,_mid.getTime())).toISOString();
   let d = null; try { d = ctx.storage.getJSON(KEY); } catch (_) {} if(!d||typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) d=null;
   let ck = null; try { ck = ctx.storage.getJSON('txsp_egern_state_v1'); } catch (_) {}
   if (!ck) { try { ck = ctx.storage.get('txsp_egern_state_v1'); } catch (_) {} }
@@ -34,10 +34,16 @@ export default async function (ctx) {
     body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', '#FF6A00'),
       line(d.status || '已签到'), line((d.extra ? d.extra + ' · ' : '') + signTime + ' 签到')];
   } else {
-    body = [big('今日未签', '等 ' + signTime, '#FF9500'),
-      line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
+    const pastSign = (t.getHours()*60+t.getMinutes()) >= (parseInt(signTime.slice(0,2),10)*60+parseInt(signTime.slice(3,5),10));
+    const needRe = !!(ck && typeof ck === 'object' && ck.needRecapture);
+    body = pastSign
+      ? [big('今日未签', needRe ? 'CK失效待重抓' : '已过 ' + signTime + ' 未签到', '#FF3B30'),
+         line(needRe ? '打开腾讯视频会员页一次重新抓CK' : '等自动补跑或点手动版'),
+         line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-'))]
+      : [big('今日未签', '等 ' + signTime, '#FF9500'),
+         line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
   }
-  body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每小时刷新'));
+  body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',
       text: isToday ? (gain || '已签') : '未签', font: { size: 'caption1', weight: 'bold' } }] };
