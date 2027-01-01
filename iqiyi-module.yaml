@@ -1,5 +1,5 @@
 name: "爱奇艺成长值"
-description: "打开爱奇艺进会员页自动抓 CK，每天 8:10 查成长值+摇一摇3次+白金抽奖+抽奖并复查今日成长值（VIP签到已下线，成长值靠观看等任务，+0会显示原因），错过自动补跑，今日成功后当天不重复跑，结果弹通知。需要开启解密（MITM）并装好证书。"
+description: "打开爱奇艺进会员页自动抓 CK，每天 8:10 查成长值+白金抽奖+抽奖并复查今日成长值（摇一摇活动已过期已停）（VIP签到已下线，成长值靠观看等任务，+0会显示原因），错过自动补跑，今日成功后当天不重复跑，结果弹通知。需要开启解密（MITM）并装好证书。"
 author: "kikyou1w-lab"
 icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/8e/fa/53/8efa536f-252c-86ca-39ae-9d83fe61df0c/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-sRGB-85-220.png/512x512bb.jpg"
 compat_arguments:
@@ -27,24 +27,24 @@ scriptings:
   - http_request:
       name: "爱奇艺抓CK"
       match: '^https://(serv\.vip\.iqiyi\.com/|act\.vip\.iqiyi\.com/|vip\.iqiyi\.com/|passport\.iqiyi\.com/)'
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20270101c"
       body_required: false
       timeout: 10
       update_interval: 600
   - schedule:
       name: "爱奇艺成长值"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20270101c"
       timeout: 120
       update_interval: 600
   - generic:
       name: "爱奇艺成长值-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-egern.js?v=20270101c"
       timeout: 120
       update_interval: 600
   - generic:
       name: "爱奇艺今日"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-widget.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/iqiyi-widget.js?v=20270101c"
       timeout: 20
       update_interval: 600
 

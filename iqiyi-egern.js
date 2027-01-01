@@ -1,5 +1,6 @@
-// 爱奇艺成长值/摇一摇（Egern 版，自己写的接口调用）
-// VIP 签到服务已下线（2026-04-01），现查成长值+摇一摇(最多3次)+白金抽奖+抽奖，收益以接口实际返回为准。
+// 爱奇艺成长值/抽奖（Egern 版，自己写的接口调用）
+// VIP 签到服务已下线（2026-04-01），现查成长值+白金抽奖+抽奖，收益以接口实际返回为准。
+// 2027-01-01 真机：摇一摇活动已过期，停掉不再每天刷；iface2 抽奖 app_v 11.6.5 报版本过低，升到当前爱奇艺 17.12.5 量级（上游 Sitoi 仍是 11.6.5）。
 // 2027-01-01 修 +0：旧版只摇1次且参数不全、摇前查值当今日获得、结果被小组件截断；
 // 现补全参数连摇到次数用完、补白金/抽奖、全部跑完复查今日成长值，原因写进小组件。
 // 成长值本身靠观看等任务，上游现行脚本也无自动做成长任务接口，拿不到时如实显示原因。
@@ -36,9 +37,9 @@ function withTimeout(promise,ms,label){
     e=>{clearTimeout(timer);throw e;});
 }
 function successToday(S){const d=sGet(S,DAILY_KEY);
-  return d&&d.date===today()&&d.ver>=2&&(d.ok===true||d.status==="已完成")?d:null;} // ver<2 是旧版+0记录，允许更新后今天重跑一次
+  return d&&d.date===today()&&d.ver>=3&&(d.ok===true||d.status==="已完成")?d:null;} // ver<3 是旧版记录（摇一摇过期/抽奖版本过低），允许更新后今天重跑一次
 function saveSuccess(S,gain,extra){const t=new Date(),st=signTime(S);
-  sSet(S,DAILY_KEY,{date:today(),ver:2,gain:gain||"",status:"已完成",ok:true,extra:extra||"",
+  sSet(S,DAILY_KEY,{date:today(),ver:3,gain:gain||"",status:"已完成",ok:true,extra:extra||"",
   signTime:z2(st.h)+":"+z2(st.m),updatedAt:today()+" "+z2(t.getHours())+":"+z2(t.getMinutes())});}
 function load(S){return sGet(S,STATE_KEY)||{};}
 
@@ -108,7 +109,7 @@ function capture(S,req){
   const pm=url.match(/[?&]P00001=([^&]+)/);
   if(pm){const v=decodeURIComponent(pm[1]);if(v&&st.cookies.P00001!==v){st.cookies.P00001=v;dirty=true;}}
   if(dirty){st.updatedAt=Date.now();sSet(S,STATE_KEY,st);
-    if(!had&&st.cookies.P00001)notify(S,"CK 获取成功","登录凭证已自动保存，每日自动查成长值+摇一摇");}
+    if(!had&&st.cookies.P00001)notify(S,"CK 获取成功","登录凭证已自动保存，每日自动查成长值+抽奖");}
 }
 async function query(S,st){
   const ck=st.cookies||{},cookie=ckLine(ck),p1=encodeURIComponent(ck.P00001||"");
@@ -117,30 +118,9 @@ async function query(S,st){
   return info;
 }
 
-function uuid(){return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==="x"?r:(r&0x3|0x8)).toString(16);});}
 function budgetLeft(S){return S.deadline-Date.now();}
 function joinPrizes(a){const m={};a.forEach(x=>{m[x]=(m[x]||0)+1;});
   return Object.keys(m).map(k=>m[k]>1?k+"×"+m[k]:k).join("、");}
-// 摇一摇：上游连摇到「抽奖次数用完」（一般3次），参数须带 deviceID/version/platform/extendParams，
-// 旧版只带 P00001 摇1次，常无 title。返回 {titles,msg}
-async function shake(S,st){
-  const titles=[];let msg="";
-  for(let i=0;i<3;i++){
-    if(budgetLeft(S)<LOTTERY_MIN_MS){msg="时间不足已跳过";break;}
-    const q="P00001="+encodeURIComponent(st.cookies.P00001)+"&deviceID="+uuid()+
-      "&version=15.3.0&platform="+uuid().slice(0,16)+"&lotteryType=0&actCode=0k9GkUcjqqj4tne8"+
-      "&extendParams="+encodeURIComponent(JSON.stringify({appIds:"iqiyi_pt_vip_iphone_video_autorenew_12m_348yuan_v2",supportSk2Identity:true,testMode:"0",iosSystemVersion:"17.4",bundleId:"com.qiyi.iphone"}));
-    try{
-      const lot=await getJSON(S,"https://act.vip.iqiyi.com/shake-api/lottery?"+q,ckLine(st.cookies),"https://vip.iqiyi.com/","摇一摇");
-      mergeSetCookie(S,st,lot.setCookie);
-      if(lot.json&&lot.json.code==="A00000"){
-        const t=lot.json.data&&lot.json.data.title;if(t)titles.push(String(t));else msg="无奖品";
-      }else{msg=(lot.json&&lot.json.msg)||("HTTP "+lot.status);break;}
-    }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";break;}
-    if(S.finished)break;
-  }
-  return{titles,msg};
-}
 // 白金抽奖：先 giveTimes 领次数（浏览x2+预约），再 lotto 最多5次
 async function platinum(S,st){
   const gifts=[];let msg="";
@@ -167,7 +147,7 @@ async function draw(S,st){
   const prizes=[];let msg="";
   const ck=st.cookies||{};
   if(!ck.P00003)return{prizes,msg:"缺P00003未抽"};
-  const base="app_k=b398b8ccbaeacca840073a7ee9b7e7e6&app_v=11.6.5&platform_id=10&dev_os=8.0.0&dev_ua=FRD-AL10&net_sts=1"+
+  const base="app_k=b398b8ccbaeacca840073a7ee9b7e7e6&app_v=17.12.5&platform_id=10&dev_os=15.0.0&dev_ua=FRD-AL10&net_sts=1"+
     "&qyid="+encodeURIComponent(ck.QC005||"")+"&psp_uid="+encodeURIComponent(ck.P00003)+
     "&psp_cki="+encodeURIComponent(ck.P00001)+"&psp_status=3&secure_v=1&secure_p=GPhone";
   try{
@@ -189,7 +169,7 @@ async function run(S){
   const acq=acquire(S);
   if(!acq.ok){
     if(!S.isCron){
-      if(acq.blocked==="success")finish(S,"今日已完成","今天已跑过，不重复摇一摇\n今日获得："+(acq.daily.gain||"已完成")+(acq.daily.extra?"\n"+acq.daily.extra:""));
+      if(acq.blocked==="success")finish(S,"今日已完成","今天已跑过，不重复抽奖\n今日获得："+(acq.daily.gain||"已完成")+(acq.daily.extra?"\n"+acq.daily.extra:""));
       else if(acq.blocked==="running")finish(S,"正在运行","上一轮还没跑完，稍等再看结果");
       else finish(S,"稍后再试","刚尝试过，节流中，稍后再试");
     }
@@ -221,7 +201,6 @@ async function run(S){
       result="invalid";return result;}
     const d0=info.json.data||{};
     const beforeGain=Number(d0.todayGrowthValue)||0;
-    const sh=await shake(S,st);if(S.finished)return result="aborted";
     const pl=await platinum(S,st);if(S.finished)return result="aborted";
     const dr=await draw(S,st);if(S.finished)return result="aborted";
     // 全部跑完复查：今日成长值以复查为准（旧版拿摇前的值，永远可能+0）
@@ -231,19 +210,18 @@ async function run(S){
     }
     if(S.finished)return result="aborted";
     const todayGain=Number(d.todayGrowthValue)||0;
-    const shakeTxt=sh.titles.length?joinPrizes(sh.titles):(sh.msg||"未中奖");
     const platTxt=pl.gifts.length?joinPrizes(pl.gifts):(pl.msg||"未中奖");
     const drawTxt=dr.prizes.length?joinPrizes(dr.prizes):(dr.msg||"未中奖");
-    const reason=todayGain>0?"":(sh.titles.length||pl.gifts.length||dr.prizes.length
+    const reason=todayGain>0?"":(pl.gifts.length||dr.prizes.length
       ?"抽奖有奖但不加成长值，成长值靠观看等任务"
-      :"摇一摇/抽奖未中，成长值靠观看等任务，今日未做");
+      :"抽奖未中，成长值靠观看等任务，今日未做");
     const lines=["VIP等级 "+(d.level??"-")+" · 成长值 "+(d.growthvalue??"-"),
       "今日成长值 +"+todayGain+(d.deadline?" · 到期 "+d.deadline:""),
-      "摇一摇："+shakeTxt,"白金抽奖："+platTxt,"抽奖："+drawTxt];
+      "白金抽奖："+platTxt,"抽奖："+drawTxt];
     if(reason)lines.push(reason);
-    const prizes=[].concat(sh.titles,pl.gifts,dr.prizes);
+    const prizes=[].concat(pl.gifts,dr.prizes);
     const gain=todayGain>0?"成长值 +"+todayGain:(prizes.length?prizes[0]:"成长值 +0");
-    const extra="摇一摇:"+shakeTxt+" · 白金:"+platTxt+" · 抽奖:"+drawTxt+(reason?" · "+reason:"")+
+    const extra="白金:"+platTxt+" · 抽奖:"+drawTxt+(reason?" · "+reason:"")+
       " · VIP"+(d.level??"-")+" 成长值"+(d.growthvalue??"-")+" 今日+"+todayGain;
     if(S.finished)return result="aborted"; // 硬兜底已收尾，不再落盘冒充成功
     saveSuccess(S,gain,extra);
