@@ -198,10 +198,45 @@ function pmSleepCapped(ms, reserveMs) {
   return pmSleep(Math.min(ms, left));
 }
 function pmAccountId(raw) { return MD5((raw.callpin || '') + '|' + (raw.uniquedeviceid || '')).slice(0, 12); }
+// 奖励金额解析（2027-01-01 修 +0）：上游实证 checkIn 返回里没有数值 bonus，
+// 奖励只写在 bonusHint 文案里（如「签到成功，获得0.05 Coins」），旧版只认
+// bonus/checkinbonus/videobonus 数值字段、兜底 before.checkinbonus 也常为空，
+// 于是签到奖励永远记 0。videoBonus 返回 result.bonus 数值，这条是对的。
+// 现在：数值字段（含嵌套 data/reward）优先，其次解析 bonusHint/hint 文案里的
+// Coins 数，最后才用兜底；字段明确为 0 时不拿兜底冒充。
+function pmHintAmount(result) {
+  if (!result || typeof result !== 'object') return null;
+  const texts = [result.bonusHint, result.hint, result.rewardHint, result.message]
+    .filter(t => typeof t === 'string' && t);
+  for (const t of texts) {
+    const m = t.match(/(?:获得|奖励|到账|\+|＋)\s*(\d+(?:\.\d+)?)\s*(?:Coins?|金币|币)?/i)
+      || t.match(/(\d+(?:\.\d+)?)\s*Coins?/i);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
 function pmAmount(result, fallback) {
-  if (result && result.bonus !== undefined) return result.bonus;
-  if (result && result.checkinbonus !== undefined) return result.checkinbonus;
-  if (result && result.videobonus !== undefined) return result.videobonus;
+  const fields = ['bonus', 'checkinbonus', 'videobonus', 'rewardCoins', 'bonusCoins',
+    'reward', 'coins', 'coin', 'amount', 'earnCoins', 'gained'];
+  const scan = obj => {
+    if (!obj || typeof obj !== 'object') return null;
+    for (const k of fields) {
+      if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '' && !isNaN(Number(obj[k]))) return Number(obj[k]);
+    }
+    for (const k of ['data', 'result']) {
+      const v = scan(obj[k]);
+      if (v !== null) return v;
+    }
+    if (obj.reward && typeof obj.reward === 'object') {
+      const v = scan(obj.reward);
+      if (v !== null) return v;
+    }
+    return null;
+  };
+  const numeric = scan(result);
+  if (numeric !== null) return numeric;
+  const hint = pmHintAmount(result);
+  if (hint !== null) return hint;
   return fallback;
 }
 
@@ -307,22 +342,60 @@ function pmToday() {
   const z = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
 }
+function pmYesterday() {
+  const d = new Date(); d.setDate(d.getDate() - 1);
+  const z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
 function pmDailyLoad(ctx) {
   const today = pmToday();
   let daily = null;
   try { daily = ctx.storage.getJSON(PM_DAILY); } catch (_) {}
   if (!daily || daily.date !== today) {
-    daily = { date: today, checkin: 0, video: 0, total: 0, balance: null, updatedAt: '' };
+    // 跨天保留昨日余额作基线：今早先在 App 里领了奖励、脚本后跑时，
+    // 今日获得只能靠「今早余额 - 昨日余额」补记（旧版跨天直接丢弃昨日记录，
+    // 基线在抓到 CK 后才记，差值恒为 0）。
+    const prev = (daily && daily.balance !== undefined && daily.balance !== null && !isNaN(Number(daily.balance)))
+      ? { prevDate: daily.date, prevBalance: Number(daily.balance) } : { prevDate: '', prevBalance: null };
+    daily = Object.assign({ date: today, checkin: 0, video: 0, total: 0, balance: null, updatedAt: '' }, prev);
   }
   return daily;
 }
-function pmRecordDaily(ctx, checkinCoins, videoCoins, balance) {
-  // 同一天多次跑累计，跨天重置；小组件 pingme-widget.js 读同一 key（新增字段只增不改，小组件兼容）
+// extra: { balanceDelta, beforeBalance, checkinState, checkinReason, videoState, videoReason, videoOK }
+// 今日获得口径：签到+视频实得金额为主；金额字段拿不到/少记时用余额差补记并标注
+// （extraCoins），合计取两者较大值，绝不把已到账奖励显示成 +0。
+function pmRecordDaily(ctx, checkinCoins, videoCoins, balance, extra) {
   const daily = pmDailyLoad(ctx);
+  const ex = extra || {};
+  const firstRunToday = !(Number(daily.runs) > 0);
   daily.checkin = Number(daily.checkin || 0) + (Number(checkinCoins) || 0);
   daily.video = Number(daily.video || 0) + (Number(videoCoins) || 0);
-  daily.total = daily.checkin + daily.video;
+  if (ex.balanceDelta !== undefined && ex.balanceDelta !== null && !isNaN(Number(ex.balanceDelta))) {
+    daily.balanceDeltaTotal = Number(daily.balanceDeltaTotal || 0) + Math.max(0, Number(ex.balanceDelta));
+  }
+  if (firstRunToday && daily.priorDelta === undefined) {
+    // 首轮运行前已到账部分：昨日余额基线到本轮期初余额的正差额（封顶 5 Coins，
+    // 超出多半是邀请/兑换等非签到变动，不冒充今日签到获得）
+    let prior = 0;
+    if (daily.prevDate === pmYesterday() && daily.prevBalance !== null && daily.prevBalance !== undefined
+      && ex.beforeBalance !== undefined && ex.beforeBalance !== null && !isNaN(Number(ex.beforeBalance))) {
+      const diff = Number(ex.beforeBalance) - Number(daily.prevBalance);
+      if (diff > 0 && diff <= 5) prior = diff;
+    }
+    daily.priorDelta = prior;
+  }
+  const byAmount = daily.checkin + daily.video;
+  const byBalance = Number(daily.balanceDeltaTotal || 0) + Number(daily.priorDelta || 0);
+  daily.total = Math.max(byAmount, byBalance);
+  daily.extraCoins = Math.max(0, daily.total - byAmount);
   if (balance !== undefined && balance !== null && !isNaN(Number(balance))) daily.balance = Number(balance);
+  if (ex.checkinState) daily.checkinState = ex.checkinState;
+  if (ex.checkinReason) daily.checkinReason = ex.checkinReason;
+  if (ex.videoState) daily.videoState = ex.videoState;
+  if (ex.videoReason) daily.videoReason = ex.videoReason;
+  if (ex.videoOK !== undefined) daily.videoOK = Number(ex.videoOK) || 0;
+  daily.runs = Number(daily.runs || 0) + 1;
+  daily.ver = 2;
   const d = new Date();
   const z = n => String(n).padStart(2, '0');
   daily.updatedAt = `${daily.date} ${z(d.getHours())}:${z(d.getMinutes())}`;
@@ -349,9 +422,12 @@ async function pmExecute(ctx, id, account, store) {
   const messages = [];
   // progress=本轮已领到的奖励；中途失败也把已领部分交回去落账，不再整轮作废（原逻辑最后一查
   // 余额挂住/失败时，已成功的签到和视频全部丢失且不记账，下轮还会重复刷）。
-  const progress = { checkin: 0, video: 0, balance: null, exhausted: false };
+  const progress = { checkin: 0, video: 0, balance: null, exhausted: false,
+    beforeBalance: null, balanceDelta: null, checkinState: '', checkinReason: '',
+    videoState: '', videoReason: '', videoOK: 0 };
   const before = await pmBalance(ctx, id, account, store);
   progress.balance = before.balance;
+  progress.beforeBalance = (before.balance === undefined || before.balance === null) ? null : Number(before.balance);
   progress.exhausted = !before.isallowcheckin && before.isallowvideobonus === false;
   messages.push(`出口：${account.policy === 'direct' ? '直连' : '规则分流'}`);
   messages.push(`余额：${before.balance} Coins`);
@@ -361,16 +437,27 @@ async function pmExecute(ctx, id, account, store) {
       const result = await pmRequest(ctx, account, 'checkIn');
       checkinCoins = Number(pmAmount(result, before.checkinbonus)) || 0;
       progress.checkin = checkinCoins;
-      messages.push(`签到：成功，+${checkinCoins} Coins`);
+      progress.checkinState = 'done';
+      const hint = result && typeof result.bonusHint === 'string' ? result.bonusHint.replace(/\s+/g, ' ').trim() : '';
+      progress.checkinReason = hint || (checkinCoins > 0 ? '' : '签到成功但接口未返回奖励金额，按余额差记');
+      messages.push(`签到：成功，+${checkinCoins} Coins${hint ? '（' + hint + '）' : ''}`);
     } catch (e) {
+      progress.checkinState = 'error';
+      progress.checkinReason = pmError(e);
       if (pmIsAuthError(e)) { e.pmProgress = progress; throw e; } // 交上层刷新重试，不在失效 CK 上继续刷视频
       messages.push(`签到：${pmError(e)}`);
     }
-  } else messages.push(`签到：${before.notallowcheckinreason || '今日已完成'}`);
+  } else {
+    progress.checkinState = 'already';
+    progress.checkinReason = before.notallowcheckinreason || '今日已完成（本轮运行前已签）';
+    messages.push(`签到：${progress.checkinReason}`);
+  }
   let videoOK = 0;
   let videoCoins = 0;
   if (before.isallowvideobonus === false) {
-    messages.push(`视频：${before.notallowvideobonusreason || '当前不可领取，跳过无效请求'}`);
+    progress.videoState = 'notallow';
+    progress.videoReason = before.notallowvideobonusreason || '当前不可领取';
+    messages.push(`视频：${progress.videoReason}，跳过无效请求`);
   } else for (let i = 1; i <= PM_VIDEO_COUNT; i++) {
     if (pmRemainingMs() < 45000) { messages.push(`视频：接近任务时限，提前收尾（已完成 ${videoOK}/5）`); PM_DEADLINE_HIT = true; break; }
     try {
@@ -379,13 +466,21 @@ async function pmExecute(ctx, id, account, store) {
       videoOK++;
       videoCoins += amount;
       progress.video = videoCoins;
+      progress.videoOK = videoOK;
       messages.push(`视频 ${i}/5：+${amount} Coins`);
     } catch (e) {
+      progress.videoState = 'error';
+      progress.videoReason = pmError(e);
       if (pmIsAuthError(e)) { e.pmProgress = progress; throw e; }
       messages.push(`视频 ${i}/5：${pmError(e)}`);
       break;
     }
     if (i < PM_VIDEO_COUNT) await pmSleepCapped(18000 + Math.floor(Math.random() * 29000), 45000); // 视频间隔18~47秒随机，不吃收尾预算
+  }
+  if (!progress.videoState) {
+    progress.videoState = videoOK > 0 ? 'done' : 'none';
+    if (videoOK > 0 && !(videoCoins > 0)) progress.videoReason = '视频接口未返回奖励金额，按余额差记';
+    else if (!videoOK) progress.videoReason = progress.videoReason || '本轮视频未领取成功';
   }
   messages.push(`视频合计：成功 ${videoOK}/5，+${videoCoins.toFixed(4)} Coins`);
   const code = ctx.storage.get(PM_INVITER) || '';
@@ -400,6 +495,7 @@ async function pmExecute(ctx, id, account, store) {
       const after = await pmRequest(ctx, account, 'queryBalanceAndBonus');
       finalBalance = after.balance;
       const delta = Number(after.balance) - Number(before.balance);
+      progress.balanceDelta = delta; // 落账时与金额字段对账，少记部分按余额差补记
       messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
     } catch (e) {
       messages.push(`最新余额：查询失败（${pmError(e)}），按已领奖励估算 ${finalBalance.toFixed(4)} Coins`);
@@ -409,7 +505,7 @@ async function pmExecute(ctx, id, account, store) {
     messages.push(`最新余额：接近任务时限未查询，按已领奖励估算 ${finalBalance.toFixed(4)} Coins`);
   }
   progress.balance = finalBalance;
-  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: finalBalance, exhausted: progress.exhausted };
+  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: finalBalance, exhausted: progress.exhausted, progress };
 }
 
 // 随机签到（2026-12-25 老板要求：每天3次、随机时间、每天不重样）：
@@ -458,7 +554,16 @@ async function pmRandomGate(ctx) {
     if (!Array.isArray(plan.done)) plan.done = plan.times.map(() => false);
     if (!Array.isArray(plan.claimed)) plan.claimed = plan.times.map(() => 0);
     const idx = plan.done.findIndex(d => !d);
-    if (idx < 0 || plan.times[idx] > nowMin) return -1; // 没到点，静默退出
+    if (idx < 0 || plan.times[idx] > nowMin) {
+      // 旧版今日记录（无 ver、奖励原因没存）允许今天立刻补跑复查一次，
+      // 不等下一个随机点、也不受今日轮次已跑完影响；复查过就不再放行。
+      try {
+        const daily = pmDailyLoad(ctx);
+        const st = pmRunStateLoad(ctx);
+        if (daily.date === today && (daily.updatedAt || daily.balance !== null) && !(Number(daily.ver) >= 2) && !st.recheckDone) return 3;
+      } catch (_) {}
+      return -1; // 没到点，静默退出
+    }
     if (plan.claimed[idx] && Date.now() - Number(plan.claimed[idx]) < 12 * 60 * 1000) return -1; // 已被上一轮认领且未过期
     plan.claimed[idx] = Date.now();
     ctx.storage.setJSON(PM_PLAN, plan);
@@ -486,12 +591,17 @@ function pmRandomGateDone(ctx, idx) {
 async function pmTask(ctx, shouldNotify = true, isCron = false) {
   const now = Date.now();
   const st = pmRunStateLoad(ctx);
+  // 旧版今日记录补跑复查：无 ver 的今日记录只存了 +0、没存原因，
+  // 更新后允许绕过轮次/间隔节流复查一次（鉴权静默仍尊重，防刷失效 CK）。
+  const dailyBefore = pmDailyLoad(ctx);
+  const needRecheck = dailyBefore.date === pmToday() && (dailyBefore.updatedAt || dailyBefore.balance !== null)
+    && !(Number(dailyBefore.ver) >= 2) && !st.recheckDone;
   if (isCron) {
-    if (st.cronRuns >= 3) { console.log('[pingme] 今日随机3轮已跑完，跳过'); return { attempted: true }; }
     if (st.authBlockedUntil && now < st.authBlockedUntil) { console.log('[pingme] CK 鉴权静默中，延后本轮'); return { attempted: false }; }
-    if (st.lastFailAt && now - st.lastFailAt < 30 * 60 * 1000) { console.log('[pingme] 上轮失败未满30分钟，延后本轮'); return { attempted: false }; }
-    if (st.lastDoneAt && now - st.lastDoneAt < 45 * 60 * 1000) { console.log('[pingme] 距上轮完成未满45分钟，延后本轮'); return { attempted: false }; }
-  } else if (st.lastSuccessAt && now - st.lastSuccessAt < 10 * 60 * 1000) {
+    if (!needRecheck && st.cronRuns >= 3) { console.log('[pingme] 今日随机3轮已跑完，跳过'); return { attempted: true }; }
+    if (!needRecheck && st.lastFailAt && now - st.lastFailAt < 30 * 60 * 1000) { console.log('[pingme] 上轮失败未满30分钟，延后本轮'); return { attempted: false }; }
+    if (!needRecheck && st.lastDoneAt && now - st.lastDoneAt < 45 * 60 * 1000) { console.log('[pingme] 距上轮完成未满45分钟，延后本轮'); return { attempted: false }; }
+  } else if (!needRecheck && st.lastSuccessAt && now - st.lastSuccessAt < 10 * 60 * 1000) {
     // 手动节流：10分钟内刚成功过就不再重复刷请求，直接报今日已得（防连点触发风控/重复记账）
     const daily = pmDailyLoad(ctx);
     pmNotify(ctx, '刚执行过，今日结果如下', `签到 +${daily.checkin} Coins\n视频 +${Number(daily.video).toFixed(4)} Coins\n余额 ${daily.balance === null ? '未知' : daily.balance + ' Coins'}\n10分钟后再手动执行可重新领取`);
@@ -502,6 +612,17 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
   if (!ids.length) { if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '未抓到任何账号', '请打开 PingMe 进「我的」页等待余额加载完成触发抓包; 若已进过仍提示, 检查 MITM 包含为纯域名 api.pingmeapp.net'); return { attempted: true }; }
   const output = [];
   let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false, anyExhausted = false, authFailed = false;
+  const agg = { balanceDelta: null, beforeBalance: null, checkinState: '', checkinReason: '', videoState: '', videoReason: '', videoOK: 0 };
+  const mergeProg = prog => {
+    if (!prog) return;
+    if (prog.balanceDelta !== null && prog.balanceDelta !== undefined) agg.balanceDelta = Number(agg.balanceDelta || 0) + Number(prog.balanceDelta);
+    if (agg.beforeBalance === null && prog.beforeBalance !== null && prog.beforeBalance !== undefined) agg.beforeBalance = prog.beforeBalance;
+    if (prog.checkinState) agg.checkinState = prog.checkinState;
+    if (prog.checkinReason) agg.checkinReason = prog.checkinReason;
+    if (prog.videoState) agg.videoState = prog.videoState;
+    if (prog.videoReason) agg.videoReason = prog.videoReason;
+    agg.videoOK += Number(prog.videoOK) || 0;
+  };
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
     if (i > 0 && pmRemainingMs() < 60000) { output.push(`${account.label || ids[i]}\n接近任务时限，本账号延后到下一轮`); PM_DEADLINE_HIT = true; break; }
@@ -515,7 +636,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
         if (!pmIsAuthError(e)) throw e;
         if (prog && (prog.checkin > 0 || prog.video > 0)) {
           authFailed = true;
-          r = { text: `${account.label || ids[i]}\n已领签到 +${prog.checkin} Coins、视频 +${Number(prog.video).toFixed(4)} Coins 后 CK 失效，请冷启动 PingMe 并重新进入「我的」页更新 CK`, checkin: prog.checkin, video: prog.video, balance: prog.balance, exhausted: prog.exhausted };
+          r = { text: `${account.label || ids[i]}\n已领签到 +${prog.checkin} Coins、视频 +${Number(prog.video).toFixed(4)} Coins 后 CK 失效，请冷启动 PingMe 并重新进入「我的」页更新 CK`, checkin: prog.checkin, video: prog.video, balance: prog.balance, exhausted: prog.exhausted, progress: prog };
         } else if (pmRemainingMs() < 120000) {
           authFailed = true;
           throw e; // 剩余时限不够整轮重试，先收尾通知，下轮再刷
@@ -529,6 +650,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
       sumCheckin += r.checkin || 0;
       sumVideo += r.video || 0;
       lastBalance = r.balance;
+      mergeProg(r.progress);
       if (r.exhausted) anyExhausted = true;
       anyOk = true;
     }
@@ -538,8 +660,9 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
         sumCheckin += prog.checkin || 0;
         sumVideo += prog.video || 0;
         lastBalance = prog.balance;
+        mergeProg(prog);
         anyOk = true;
-      }
+      } else if (prog) mergeProg(prog);
       // 上游 1.0.1：网络失败（无业务 retcode）只报网络失败，不误提示更新 CK；
       // 只有服务端业务错误才提示重新抓 CK。
       if (pmIsAuthError(e)) authFailed = true;
@@ -548,9 +671,11 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
     }
     if (i + 1 < ids.length) await pmSleepCapped(2000 + Math.floor(Math.random() * 4000), 60000);
   }
-  // 无论成败先落账再通知：已领奖励不因后续失败丢失；节流状态同轮更新
-  if (anyOk) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance);
+  // 无论成败先落账再通知：已领奖励不因后续失败丢失；节流状态同轮更新。
+  // 全失败也落一笔 ver=2 记录存原因，小组件不再只显示一个 +0 让老板猜。
+  if (anyOk || agg.checkinState || agg.videoState) pmRecordDaily(ctx, sumCheckin, sumVideo, lastBalance, agg);
   const doneAt = Date.now();
+  if (needRecheck) st.recheckDone = true;
   if (isCron) st.cronRuns = Number(st.cronRuns || 0) + 1;
   st.lastDoneAt = doneAt;
   if (anyOk && !authFailed) { st.lastSuccessAt = doneAt; st.lastFailAt = 0; st.authBlockedUntil = 0; }
