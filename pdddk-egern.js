@@ -40,6 +40,15 @@ function pddSave(state) { CTX.storage.setJSON(PDD_STATE_KEY, state); }
 function pddNotify(title, body) {
     try { CTX.notify({ title: PDD_NAME + " " + title, body: body || "", sound: true, duration: 8 }); } catch (e) {}
 }
+// 失败通知每日节流(审计): 定时同类失败每天最多弹1次,手动照常弹
+function pddNotifyFail(title, body) {
+    if (PDD_IS_CRON) {
+        const d = new Date(); const z = n => String(n).padStart(2, "0");
+        const key = "pdddk_notify_fail_" + title + "_" + d.getFullYear() + "-" + z(d.getMonth()+1) + "-" + z(d.getDate());
+        try { if (CTX.storage.get(key)) { pddLog("失败通知每日节流跳过：" + title); return; } CTX.storage.set(key, "1"); } catch (e) {}
+    }
+    pddNotify(title, body);
+}
 
 function pddLog(text) {
     console.log("[拼多多打卡] " + text);
@@ -357,7 +366,11 @@ function pddSaveDaily(gain, status, extra) {
     const t=new Date(); const z=n=>String(n).padStart(2,'0');
     const today=`${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
     const st=pddSignTime();
-    CTX.storage.setJSON(PDD_DAILY_KEY,{date:today,gain:gain||'',status:status||'',extra:extra||'',
+    // 今日获得只写真增量: 已记到真增量(+N)时,后续"增量未知"不覆盖
+    let g=gain||'';
+    try{ const old=CTX.storage.getJSON(PDD_DAILY_KEY);
+      if(old&&old.date===today&&/^\+\d/.test(String(old.gain||''))&&!/^\+\d/.test(g)) g=old.gain; }catch(_){}
+    CTX.storage.setJSON(PDD_DAILY_KEY,{date:today,gain:g,status:status||'',extra:extra||'',
       signTime:z(st.h)+':'+z(st.m),updatedAt:`${today} ${z(t.getHours())}:${z(t.getMinutes())}`});
   } catch(_){}
 }
@@ -415,11 +428,11 @@ let pddAuthFailed = false;
 async function pddSignCron() {
     const st = pddLoad();
     if (!st.token && !st.uid) {
-        pddNotify("未获取到 CK", "请先打开拼多多 → 百亿补贴会员页（打卡页）一次，自动获取登录凭证");
+        pddNotifyFail("未获取到 CK", "请先打开拼多多 → 百亿补贴会员页（打卡页）一次，自动获取登录凭证");
         return;
     }
     if (!st.token || !st.uid) {
-        pddNotify("CK 不完整", "缺少 " + (!st.token ? "PDDAccessToken" : "pdd_user_id") + "，请打开拼多多百亿补贴会员页一次");
+        pddNotifyFail("CK 不完整", "缺少 " + (!st.token ? "PDDAccessToken" : "pdd_user_id") + "，请打开拼多多百亿补贴会员页一次");
         return;
     }
     pddLog("开始：uid=" + st.uid + "，token 长度=" + st.token.length);
@@ -428,7 +441,7 @@ async function pddSignCron() {
     try {
         indexRes = await pddPost(st, "/brand-burberry/bybt_point/index", { access_from: "home", isPostRisk: true });
     } catch (e) {
-        pddNotify("打卡失败", "网络请求失败：" + pddError(e));
+        pddNotifyFail("打卡失败", "网络请求失败：" + pddError(e));
         return;
     }
     pddLog("index HTTP=" + indexRes.status + " body=" + String(indexRes.body || "").slice(0, 200));
@@ -440,14 +453,14 @@ async function pddSignCron() {
         }
         if (pddIsAuthFail(indexRes.json)) {
             pddAuthFailed = true;
-            pddNotify("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
+            pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
             return;
         }
     }
     if (!indexRes.json || indexRes.json.success === false) {
         const msg = pddRespMsg(indexRes.json) || ("HTTP " + indexRes.status);
         const code = pddRespCode(indexRes.json);
-        pddNotify(pddIsRisk(indexRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
+        pddNotifyFail(pddIsRisk(indexRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
         return;
     }
 
@@ -455,7 +468,7 @@ async function pddSignCron() {
     pddLog("状态=" + before.state + "，btn=" + before.btn + "，今日status=" + before.status + "，积分=" + before.point + "，连续=" + before.days);
 
     if (before.state === "signed") {
-        pddNotify("今日已打卡", pddSummary(before) || "明日可继续打卡"); pddSaveDaily("今日已打卡", "已打卡", pddSummary(before).replace(/\n/g," · "));
+        pddNotify("今日已打卡", pddSummary(before) || "明日可继续打卡"); pddSaveDaily("已打卡（增量未知）", "已打卡", pddSummary(before).replace(/\n/g," · "));
         st.lastRunDate = pddToday();
         st.lastResult = "signed";
         pddSave(st);
@@ -469,7 +482,7 @@ async function pddSignCron() {
         return;
     }
     if (before.state !== "can") {
-        pddNotify("今日暂不可打卡", (before.hasSignModule ? "未找到可打卡状态" : "页面未返回打卡模块") + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
+        pddNotifyFail("今日暂不可打卡", (before.hasSignModule ? "未找到可打卡状态" : "页面未返回打卡模块") + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
         st.lastRunDate = pddToday();
         st.lastResult = "unknown";
         pddSave(st);
@@ -480,7 +493,7 @@ async function pddSignCron() {
     try {
         signRes = await pddPost(st, "/brand-burberry/bybt_point/manual_sign", { is_draw: false, isPostRisk: true });
     } catch (e) {
-        pddNotify("打卡失败", "签到请求失败：" + pddError(e));
+        pddNotifyFail("打卡失败", "签到请求失败：" + pddError(e));
         return;
     }
     pddLog("manual_sign HTTP=" + signRes.status + " body=" + String(signRes.body || "").slice(0, 200));
@@ -494,7 +507,7 @@ async function pddSignCron() {
                     const info = pddAnalyzeIndex(re.json);
                     if (info.state === "signed") {
                         pddNotify("今日已打卡", pddSummary(info) || "明日可继续打卡");
-                        pddSaveDaily("今日已打卡", "已打卡", pddSummary(info).replace(/\n/g, " · "));
+                        pddSaveDaily("已打卡（增量未知）", "已打卡", pddSummary(info).replace(/\n/g, " · "));
                         st.lastRunDate = pddToday();
                         st.lastResult = "signed";
                         pddSave(st);
@@ -509,7 +522,7 @@ async function pddSignCron() {
         }
         if (!recovered) {
             pddAuthFailed = true;
-            pddNotify("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
+            pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
             return;
         }
     }
@@ -518,13 +531,13 @@ async function pddSignCron() {
         const code = pddRespCode(signRes.json);
         if (/已打卡|已签到|已签|重复/.test(msg)) {
             pddNotify("今日已打卡", (pddSummary(before) ? pddSummary(before) + "\n" : "") + msg);
-            pddSaveDaily("今日已打卡", "已打卡", pddSummary(before).replace(/\n/g, " · "));
+            pddSaveDaily("已打卡（增量未知）", "已打卡", pddSummary(before).replace(/\n/g, " · "));
             st.lastRunDate = pddToday();
             st.lastResult = "signed";
             pddSave(st);
             return;
         }
-        pddNotify(pddIsRisk(signRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
+        pddNotifyFail(pddIsRisk(signRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
         return;
     }
 
@@ -548,7 +561,10 @@ async function pddSignCron() {
         lines.push("积分：" + after.point);
     }
     if (after.days !== null && after.days !== undefined) lines.push("连续打卡：" + after.days + " 天");
-    pddNotify("拼多多打卡成功", lines.join("\n") || "打卡完成"); pddSaveDaily(lines[0]||"打卡完成", "打卡成功", lines.slice(1).join(" · "));
+    pddNotify("拼多多打卡成功", lines.join("\n") || "打卡完成");
+    // 今日获得只写真增量(积分差),无增量写已打卡增量未知,不拿总积分/余额顶
+    const delta=(after.point!==null&&before.point!==null)?after.point-before.point:null;
+    pddSaveDaily(delta!==null&&delta>0?("+"+delta+" 积分"):"已打卡（增量未知）", "打卡成功", lines.join(" · "));
 
     st.lastRunDate = pddToday();
     st.lastResult = "signed";
@@ -561,7 +577,9 @@ const PDD_LIGHT_START = "/brand-sega/light-up/start_task";
 const PDD_LIGHT_END = "/brand-sega/light-up/end_task";
 const PDD_LIGHT_MAX_WAIT = 55;
 const PDD_LIGHT_STATUS_TEXT = {20:"可点亮",21:"点亮中",22:"今日已点亮",23:"可点亮",24:"已达标待兑换",25:"点亮失败",26:"已兑换",27:"已兑换",28:"需解锁",29:"需解锁",30:"版本不支持",40:"待领券",41:"补券中",99:"设备限制"};
-const PDD_LIGHT_DONE = ["lit","already","full","unavailable"];
+const PDD_LIGHT_DONE = ["lit","already","full","unavailable","terminal"];
+const PDD_LIGHT_KEY = "pdddk_egern_light_v1";
+let PDD_IS_CRON = false;
 
 function pddLightEncryptOf(st) { return st.lightEncrypt || st.encryptAccessFrom || ""; }
 function pddLightPayload(st, extra, enc) {
@@ -652,9 +670,14 @@ function pddMarkLight(result, note) {
     try {
         const st = pddLoad();
         st.lightRunDate = pddToday(); st.lightResult = result; pddSave(st);
+        // 点亮结果独立落盘(审计): 打卡未收尾/无daily时小组件也能看到,不依附daily.extra
+        const t=new Date(); const z=n=>String(n).padStart(2,"0");
+        CTX.storage.setJSON(PDD_LIGHT_KEY,{date:pddToday(),result:result,note:note||"",
+          updatedAt:pddToday()+" "+z(t.getHours())+":"+z(t.getMinutes())});
         const d = CTX.storage.getJSON(PDD_DAILY_KEY);
         if (d && d.date === pddToday()) {
-            d.extra = ((d.extra || "") + (d.extra ? " · " : "") + "消费券" + note).slice(0, 120);
+            const base=String(d.extra||"").replace(/\s*·\s*消费券[^·]*/g,"").replace(/^消费券[^·]*/,"");
+            d.extra = ((base ? base + " · " : "") + "消费券" + note).slice(0, 120);
             CTX.storage.setJSON(PDD_DAILY_KEY, d);
         }
     } catch (_) {}
@@ -681,7 +704,7 @@ async function pddLightUpCron() {
     }
     let idx;
     try { idx = await pddLightIndex(st, enc); }
-    catch (e) { pddNotify("消费券点亮失败", "查询状态失败：" + pddError(e)); return; }
+    catch (e) { pddNotifyFail("消费券点亮失败", "查询状态失败：" + pddError(e)); return; }
     // 设备限制误判修复（上游 v1.2.0）：99/28/无模块先刷新入口参数再查，仍 99 间隔 4 秒重试
     if (idx.ok && (idx.status === 99 || idx.status === 28 || idx.status === -1) && st.bsPageUrl) {
         let fresh = "";
@@ -690,7 +713,7 @@ async function pddLightUpCron() {
         if (fresh && fresh !== enc) {
             enc = fresh; encSource = "自动刷新";
             try { idx = await pddLightIndex(st, enc); }
-            catch (e) { pddNotify("消费券点亮失败", "查询状态失败：" + pddError(e)); return; }
+            catch (e) { pddNotifyFail("消费券点亮失败", "查询状态失败：" + pddError(e)); return; }
         }
     }
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -698,7 +721,7 @@ async function pddLightUpCron() {
             pddLog("点亮：设备限制（99），4 秒后重试（" + attempt + "/2）");
             await pddLightSleep(4000);
             try { idx = await pddLightIndex(st, enc); }
-            catch (e) { pddNotify("消费券点亮失败", "查询状态失败：" + pddError(e)); return; }
+            catch (e) { pddNotifyFail("消费券点亮失败", "查询状态失败：" + pddError(e)); return; }
         } else break;
     }
     pddLog("点亮状态=" + idx.status + "（" + (PDD_LIGHT_STATUS_TEXT[idx.status] || "未知") + "），进度=" + idx.cur + "/" + idx.target + "，encrypt=" + (enc ? "有" : "无") + "，来源=" + encSource);
@@ -706,31 +729,33 @@ async function pddLightUpCron() {
     if (!idx.ok) {
         const code = pddRespCode(idx.json);
         const msg = pddRespMsg(idx.json) || ("HTTP " + (idx.res && idx.res.status));
-        pddNotify("消费券查询失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
+        pddNotifyFail("消费券查询失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
         return;
     }
     if (idx.status === 22) { pddLog("点亮：今日已点亮"); pddMarkLight("already", "今日已点亮"); return; }
     if (idx.status < 0) {
         pddLog("点亮：未返回点亮模块，body=" + String((idx.res && idx.res.body) || "").slice(0, 240));
-        pddNotify("消费券点亮不可用", enc ? "接口未返回点亮模块，账号可能未参与该活动" : "未获取到点亮活动，请打开拼多多 → 百亿补贴 → 消费券页一次再运行");
+        pddNotifyFail("消费券点亮不可用", enc ? "接口未返回点亮模块，账号可能未参与该活动" : "未获取到点亮活动，请打开拼多多 → 百亿补贴 → 消费券页一次再运行");
         if (enc) pddMarkLight("unavailable", "不可用");
         return;
     }
     if (idx.status === 99) {
-        if (!enc) pddNotify("消费券点亮缺少入口参数", "请打开拼多多 → 百亿补贴 → 消费券页一次，再运行任务");
-        else { pddLog("点亮：设备限制（99），跳过");
-            pddNotify("消费券点亮未完成", "设备限制（99）：同一设备仅限一个账号，或接口临时限流，请稍后再试"); }
+        if (!enc) pddNotifyFail("消费券点亮缺少入口参数", "请打开拼多多 → 百亿补贴 → 消费券页一次，再运行任务");
+        else { pddLog("点亮：设备限制（99），落终态");
+            pddMarkLight("terminal", "今日不可点亮（设备限制99）");
+            pddNotifyFail("消费券点亮未完成", "设备限制（99）：同一设备仅限一个账号，或接口临时限流，请稍后再试"); }
         return;
     }
     if ((idx.status === 28 || idx.status === 29) && !enc) {
-        pddNotify("消费券点亮缺少入口参数", "请打开拼多多 → 百亿补贴 → 消费券页一次，再运行任务");
+        pddNotifyFail("消费券点亮缺少入口参数", "请打开拼多多 → 百亿补贴 → 消费券页一次，再运行任务");
         return;
     }
     if (idx.status !== 20 && idx.status !== 23) {
-        if ([24, 26, 27, 40, 41].indexOf(idx.status) >= 0 && idx.target > 0 && idx.cur >= idx.target) {
-            pddLog("点亮：已集满 " + idx.cur + "/" + idx.target);
-            pddMarkLight("full", "已集满");
-        } else pddLog("点亮：当前不可点亮（" + idx.status + "），跳过");
+        // 不可点亮终态落终态(审计): 当天不再每30分钟重试+刷通知
+        const note=(PDD_LIGHT_STATUS_TEXT[idx.status]||("状态"+idx.status))+(idx.target>0?" "+idx.cur+"/"+idx.target:"");
+        if ([24, 26, 27].indexOf(idx.status) >= 0) pddMarkLight("full", note);
+        else pddMarkLight("terminal", "今日不可点亮（"+note+"）");
+        pddLog("点亮：当前不可点亮（" + idx.status + "），已落终态");
         return;
     }
     if (idx.target > 0 && idx.cur >= idx.target) {
@@ -740,12 +765,12 @@ async function pddLightUpCron() {
     }
     let start;
     try { start = await pddLightStart(st); }
-    catch (e) { pddNotify("消费券点亮失败", "开始任务失败：" + pddError(e)); return; }
+    catch (e) { pddNotifyFail("消费券点亮失败", "开始任务失败：" + pddError(e)); return; }
     pddLog("start_task status=" + start.status + " code=" + start.code + " duration=" + start.duration);
     if (start.auth) { pddAuthFailed = true; return; }
     if (start.status !== 0 || !start.taskId) {
         const reason = start.toast || start.msg || ("status=" + start.status);
-        pddNotify("消费券点亮失败", "开始任务未成功" + (start.code !== null && start.code !== undefined ? "（" + start.code + "）" : "") + "\n" + reason);
+        pddNotifyFail("消费券点亮失败", "开始任务未成功" + (start.code !== null && start.code !== undefined ? "（" + start.code + "）" : "") + "\n" + reason);
         return;
     }
     const taskId = String(start.taskId);
@@ -762,7 +787,7 @@ async function pddLightUpCron() {
         catch (e) {
             pddLog("end_task 第 " + attempt + " 次请求异常：" + pddError(e));
             if (attempt < 3) { await pddLightSleep(2000); continue; }
-            pddNotify("消费券点亮失败", "完成任务失败：" + pddError(e));
+            pddNotifyFail("消费券点亮失败", "完成任务失败：" + pddError(e));
             return;
         }
         pddLog("end_task 第 " + attempt + " 次：status=" + end.status + " code=" + end.code + " allSuccess=" + end.allSuccess);
@@ -790,7 +815,7 @@ async function pddLightUpCron() {
         if (failMsg) lines.push(failMsg);
         const prog = pddLightProgress(after);
         if (prog) lines.push(prog);
-        pddNotify("消费券点亮失败", lines.join("\n") || "完成任务未成功");
+        pddNotifyFail("消费券点亮失败", lines.join("\n") || "完成任务未成功");
     }
 }
 
@@ -803,7 +828,7 @@ async function pddCron() {
     catch (e) {
         pddLog("消费券点亮异常：" + pddError(e));
         if (e && e.code === "PDD_TIMEOUT") throw e;
-        pddNotify("消费券点亮异常", pddError(e));
+        pddNotifyFail("消费券点亮异常", pddError(e));
     }
     // 点亮鉴权失效且打卡刚成功：失效才刷新 CK 一次，再重试点亮（先签后刷新）
     if (pddAuthFailed) {
@@ -813,7 +838,7 @@ async function pddCron() {
             try { await pddLightUpCron(); }
             catch (e) { pddLog("刷新后点亮异常：" + pddError(e)); }
         }
-        if (pddAuthFailed) pddNotify("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
+        if (pddAuthFailed) pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
     }
 }
 
@@ -876,7 +901,7 @@ export default async function (ctx) {
         try { pddCaptureRequest(ctx.request); } catch (e) { pddLog("hook 异常：" + pddError(e)); }
         return undefined;
     }
-    const isCron = !!ctx.cron;
+    const isCron = !!ctx.cron; PDD_IS_CRON = isCron;
     if (isCron && !pddCronDue()) return undefined;
     // 今日成功节流对定时和手动一视同仁：已收尾就不再发请求（手动只回一句状态）。
     const done = pddTodayDone();
@@ -905,9 +930,9 @@ export default async function (ctx) {
             // 整体兜底触发说明底层还有一步没回来：保留锁到 TTL 防叠跑，
             // 30 分钟尝试节流后补签重试。
             keepLock = true;
-            pddNotify("打卡超时", "已在内部时限内收尾，稍后自动补签重试");
+            pddNotifyFail("打卡超时", "已在内部时限内收尾，稍后自动补签重试");
         } else {
-            pddNotify("打卡异常", pddError(e));
+            pddNotifyFail("打卡异常", pddError(e));
         }
     } finally {
         PDD_DEADLINE_AT = 0;

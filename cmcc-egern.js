@@ -261,6 +261,15 @@ function cmccStatePhone(st) {
     return "";
 }
 
+let CMCC_IS_CRON=false;
+function cmccNotifyFail(subtitle, body) {
+    if (CMCC_IS_CRON) {
+        var d=new Date(); var z=function(x){return String(x).padStart(2,'0');};
+        var key='cmcc_notify_fail_'+subtitle+'_'+d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate());
+        try{ if(CTX.storage.get(key)) return; CTX.storage.set(key,'1'); }catch(e){}
+    }
+    cmccNotify(subtitle, body);
+}
 function cmccNotify(subtitle, body) {
     var st = cmccLoad();
     var ph = cmccMaskPhone(cmccStatePhone(st));
@@ -834,7 +843,7 @@ async function cmccTask() {
     var st = cmccLoad();
     cmccEnsureBase(st);
     if (!cmccStoredSession(st) && !st.jwt && !st.appToken && !st.tpl) {
-        cmccNotify("尚未获取 CK", "请打开中国移动 App → 我的 → 签到有礼，进入签到页一次后自动获取");
+        cmccNotifyFail("尚未获取 CK", "请打开中国移动 App → 我的 → 签到有礼，进入签到页一次后自动获取");
         return;
     }
     var today = cmccToday();
@@ -960,7 +969,7 @@ function cmccRewrite() {
 
 
 export default async function(ctx){
-  CTX=ctx; $request=undefined; $response=undefined;
+  CTX=ctx; CMCC_IS_CRON=!!ctx.cron; $request=undefined; $response=undefined;
   const hdrs=h=>{const o={};try{if(h&&h.forEach)h.forEach((v,k)=>{o[k]=v;});}catch(e){}try{Object.keys(h||{}).forEach(k=>{if(typeof h[k]==="string")o[k]=h[k];});}catch(e){}return o;};
   if(ctx.response){
     let text="";try{text=await cmccRace(ctx.response.text(),CMCC_CAPTURE_TIMEOUT_MS,"读响应");}catch(e){}
@@ -990,8 +999,8 @@ export default async function(ctx){
   try{await cmccRace(cmccTask(),CMCC_TASK_DEADLINE_MS+5000,"任务总时限");}
   catch(err){const msg=cmccError(err);cmccLog("任务失败："+msg);
     if(/任务总时限超时/.test(msg))overallTimedOut=true;
-    if(/CK|登录|会话|sid|风控|模板|App/.test(msg))cmccNotify("CK 已失效，请重新获取",msg+"\n请打开中国移动 App → 我的 → 签到有礼 进入签到页一次");
-    else cmccNotify("签到失败",msg.slice(0,160));}
+    if(/CK|登录|会话|sid|风控|模板|App/.test(msg))cmccNotifyFail("CK 已失效，请重新获取",msg+"\n请打开中国移动 App → 我的 → 签到有礼 进入签到页一次");
+    else cmccNotifyFail("签到失败",msg.slice(0,160));}
   finally{
     CMCC_DEADLINE_AT=0;
     // 总时限兜底触发说明底层可能还有僵尸在跑：不主动放锁，等锁过期自动接管，防叠跑

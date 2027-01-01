@@ -159,10 +159,36 @@ function wtSleepCapped(ms, reserveMs) {
 }
 function wtAccountId(raw) { return MD5((raw.callpin || '') + '|' + (raw.uniquedeviceid || '')).slice(0, 12); }
 function wtAmount(result, fallback) {
+  // bonus为0时仍解析bonusHint文案(同PingMe实证:奖励只写在文案里)
+  const hint=(()=>{ if(!result||typeof result!=='object')return null;
+    for(const t of [result.bonusHint,result.hint,result.rewardHint,result.message]){
+      if(typeof t!=='string'||!t)continue;
+      const m=t.match(/(?:获得|奖励|到账|\+|＋)\s*(\d+(?:\.\d+)?)\s*(?:Coins?|金币|币)?/i)||t.match(/(\d+(?:\.\d+)?)\s*Coins?/i);
+      if(m)return Number(m[1]); } return null; })();
+  if (result && result.bonus !== undefined && Number(result.bonus)>0) return result.bonus;
+  if (hint!==null&&hint>0) return hint;
   if (result && result.bonus !== undefined) return result.bonus;
   if (result && result.checkinbonus !== undefined) return result.checkinbonus;
   if (result && result.videobonus !== undefined) return result.videobonus;
   return fallback;
+}
+// 全入口运行锁(审计): cron+手动共用,TTL620秒(>整轮540),token校验释放;
+// 先拿锁再过随机门,被锁定时不耗随机名额;总时限僵尸时不放锁等TTL接管。
+const WT_LOCK='wetalk_egern_run_lock_v1';
+function wtAcquireLock(ctx){
+  const now=Date.now();
+  try{ const cur=ctx.storage.getJSON(WT_LOCK);
+    if(cur&&cur.ts&&now-cur.ts<620000) return '';
+    const token=now+'-'+Math.random().toString(36).slice(2,10);
+    ctx.storage.setJSON(WT_LOCK,{ts:now,token});
+    const back=ctx.storage.getJSON(WT_LOCK);
+    return back&&back.token===token?token:'';
+  }catch(_){ return 'nolock-'+now; }
+}
+function wtReleaseLock(ctx,token){
+  if(!token)return;
+  try{ const cur=ctx.storage.getJSON(WT_LOCK);
+    if(cur&&cur.token===token) ctx.storage.setJSON(WT_LOCK,{ts:0,token:''}); }catch(_){}
 }
 
 async function wtRequest(ctx, account, path, extra) {
@@ -264,6 +290,7 @@ async function wtExecute(ctx, id, account, store) {
     try {
       const result = await wtRequest(ctx, account, 'checkIn');
       checkinCoins = Number(wtAmount(result, before.checkinbonus)) || 0;
+      wtSaveDaily(ctx, checkinCoins, 0, null); // 增量落盘:中途失败已领部分不漏记
       messages.push(`签到：成功，+${checkinCoins} Coins`);
     } catch (e) { messages.push(`签到：${wtError(e)}`); }
   } else messages.push(`签到：${before.notallowcheckinreason || '今日已完成'}`);
@@ -277,6 +304,7 @@ async function wtExecute(ctx, id, account, store) {
       const amount = Number(wtAmount(result, before.videobonus)) || 0;
       videoOK++;
       videoCoins += amount;
+      wtSaveDaily(ctx, 0, amount, null); // 每视频增量落盘
       messages.push(`视频 ${i}/5：+${amount} Coins`);
     } catch (e) {
       messages.push(`视频 ${i}/5：${wtError(e)}`);
@@ -293,6 +321,7 @@ async function wtExecute(ctx, id, account, store) {
   const after = await wtRequest(ctx, account, 'queryBalanceAndBonus');
   const delta = Number(after.balance) - Number(before.balance);
   messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
+  wtSaveDaily(ctx, 0, 0, after.balance);
   return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
 }
 
@@ -356,11 +385,11 @@ function wtSaveDaily(ctx, checkinCoins, videoCoins, balance) {
   try { ctx.storage.setJSON(WT_DAILY, daily); } catch(_){}
 }
 
-async function wtTask(ctx, shouldNotify = true) {
+async function wtTask(ctx, isCron = false) {
   const store = wtLoad(ctx);
   const ids = Object.keys(store);
-  if (!ids.length) { if (shouldNotify) wtNotify(ctx, '需要先获取 CK', '打开 WeTalk 进「我的」页，等待余额加载完成'); return; }
-  const output = [];
+  if (!ids.length) { if (!isCron||wtClaimDailyNotify(ctx)) wtNotify(ctx, '需要先获取 CK', '打开 WeTalk 进「我的」页，等待余额加载完成'); return; }
+  const output = []; let anyOk=false;
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
     try {
@@ -373,14 +402,16 @@ async function wtTask(ctx, shouldNotify = true) {
         if (!(await wtRefreshCK(ctx, ids[i], account, store))) throw e;
         r = await wtExecute(ctx, ids[i], account, store);
       }
-      wtSaveDaily(ctx, r.checkin, r.video, r.balance);
+      anyOk=true; // 今日获得已在 wtExecute 内增量落盘,这里不再整轮记账防双记
       output.push(r.text);
     }
     catch (e) { if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n自动刷新也失败，请冷启动 WeTalk 并重新进入「我的」页更新 CK`); else output.push(`${account.label || ids[i]}\n网络失败：${wtError(e)}`); }
     if (i + 1 < ids.length) await wtSleep(2000 + Math.floor(Math.random() * 4000));
   }
-  if (shouldNotify) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
-  else console.log('[wetalk] 今日已弹过通知，本次静默完成');
+  // 通知名额成功后才占(审计): 全失败不占名额,后面轮次成功还能弹;手动照常弹
+  if (!isCron) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  else if (anyOk&&wtClaimDailyNotify(ctx)) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  else console.log('[wetalk] 本轮未占通知名额(全失败或今日已弹),静默完成');
 }
 
 function wtCaptureHeaders(request) {
@@ -473,20 +504,25 @@ export default async function (ctx) {
     return undefined;
   }
   // 定时 / 手动脚本：签到 + 视频奖励
-  let shouldNotify = true; // 手动照常弹
+  // 先拿全入口锁再过随机门: 被锁定时不耗随机名额,下个cron还能补跑
+  const lock=wtAcquireLock(ctx);
+  if(!lock){ console.log('[wetalk] 已有任务运行中,跳过本次'+(ctx.cron?'(cron)':'(手动)'));
+    if(!ctx.cron) wtNotify(ctx,'正在运行','上一轮还没结束,稍后再试'); return undefined; }
   WT_DEADLINE_AT = Date.now() + 540000;
+  let zombie=false;
   try {
     if (ctx.cron) {
-      if (!(await wtRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出
-      shouldNotify = wtClaimDailyNotify(ctx); // 每天3次只弹第一次
+      if (!(await wtRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出(finally放锁)
     }
     let raceTimer = null;
     try {
-      await Promise.race([wtTask(ctx, shouldNotify),
+      await Promise.race([wtTask(ctx, !!ctx.cron),
         new Promise((_, rej) => { raceTimer = setTimeout(() => rej(new Error('任务总时限超时，提前收尾')), Math.max(1000, wtRemainingMs())); })]);
     } finally { if (raceTimer) clearTimeout(raceTimer); }
   }
-  catch (e) { if (shouldNotify) wtNotify(ctx, '任务异常', wtError(e)); else console.log('[wetalk] 任务异常（今日已弹过，静默）：' + wtError(e)); }
-  finally { WT_DEADLINE_AT = 0; }
+  catch (e) { if(/任务总时限超时/.test(wtError(e))) zombie=true;
+    if (!ctx.cron) wtNotify(ctx, '任务异常', wtError(e));
+    else console.log('[wetalk] 任务异常(不占通知名额,静默)：' + wtError(e)); }
+  finally { WT_DEADLINE_AT = 0; if(!zombie) wtReleaseLock(ctx,lock); }
   return undefined;
 }

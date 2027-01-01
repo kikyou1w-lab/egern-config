@@ -37,6 +37,10 @@ export default async function (ctx) {
     body = [big('今日未签', '等 ' + signTime, '#FF9500'),
       line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
   }
+  try { const lt = ctx.storage.getJSON('pdddk_egern_light_v1');
+    if (lt && lt.date === today && lt.note && !(d && isToday && String(d.extra||'').includes(lt.note)))
+      body.push(line('消费券' + lt.note));
+  } catch (_) {}
   body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',

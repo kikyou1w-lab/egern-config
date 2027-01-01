@@ -50,8 +50,12 @@ export default async function (ctx) {
         reason = parts.join('；') || '本轮签到与视频均未到账奖励';
       }
       body.push(line(reason));
-    } else if (Number(d.priorDelta) > 0 && Number(d.extraCoins) > 0) {
-      body.push(line('含运行前已到账（按昨日余额差估算）'));
+    } else {
+      // 视频不可领/出错原因常显(审计): 有到账也不藏
+      if (d.videoReason && (d.videoState === 'notallow' || d.videoState === 'error' || d.videoState === 'none'))
+        body.push(line('视频：' + d.videoReason));
+      else if (Number(d.priorDelta) > 0 && Number(d.extraCoins) > 0)
+        body.push(line('含运行前已到账（按昨日余额差估算）'));
     }
   } else {
     body = [big('今日未签', '等随机签到', '#FF9500'),

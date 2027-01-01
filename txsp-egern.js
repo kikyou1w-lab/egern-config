@@ -194,6 +194,15 @@ async function runInternal(){
   return{ok:false,verdict:verdict,title:"签到失败",diagText:diag(res,ck),
     body:"可能需滑块验证\n"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)};
 }
+const RUN_LOCK_KEY="txsp_egern_run_lock_v1";
+function acquireRunLock(){const now=Date.now();
+  try{const cur=CTX.storage.getJSON(RUN_LOCK_KEY);
+    if(cur&&cur.ts&&now-cur.ts<150000)return "";
+    const token=now+"-"+Math.random().toString(36).slice(2,10);
+    CTX.storage.setJSON(RUN_LOCK_KEY,{ts:now,token});return token;}catch(e){return "nolock-"+now;}}
+function releaseRunLock(token){if(!token)return;
+  try{const cur=CTX.storage.getJSON(RUN_LOCK_KEY);
+    if(cur&&cur.token===token)CTX.storage.setJSON(RUN_LOCK_KEY,{ts:0,token:""});}catch(e){}}
 async function run(){
   const r=await runInternal();
   if(r.ok){
@@ -205,5 +214,8 @@ async function run(){
 export default async function(ctx){CTX=ctx;IS_CRON=!!ctx.cron;
   if(ctx.request){try{await capture(ctx.request);}catch(e){console.log("[腾讯视频] 抓CK异常 "+e);}return undefined;}
   if(ctx.cron&&!cronDue())return undefined;
-  try{await run();}catch(e){notify("执行异常",String((e&&e.message)||e));}
+  const lock=acquireRunLock(); // 全入口运行锁:每分钟cron+手动不叠跑
+  if(!lock){console.log("[腾讯视频] 已有签到在跑,跳过");if(!ctx.cron)notify("正在运行","上一轮还没结束,稍后再试");return undefined;}
+  try{await run();}catch(e){notifyFail("执行异常",String((e&&e.message)||e));}
+  finally{releaseRunLock(lock);}
   return undefined;}

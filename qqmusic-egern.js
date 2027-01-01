@@ -641,7 +641,7 @@ function summarize(stats, isCron) {
     qlog('汇总',parts.join(' ｜ ')); qqSaveDaily(stats);
     // 金币到账/抽奖/签到结果/手动运行：照常弹。纯异常/待核实/留待下轮这类
     // 每5分钟会重复的，同签名30分钟只弹一次防刷屏（小组件上面已照记）。
-    const arrival = stats.first || stats.paid.size || stats.draws || stats.daily.length;
+    const arrival = stats.paid.size || stats.draws || stats.daily.some(x=>/签到成功|今日已签到/.test(x)); // 去掉stats.first:签到失败时first恒真,每5分钟刷屏;失败走下方异常节流
     const noisy = stats.issues.length || stats.unknown.size || stats.reconciled || stats.later;
     if (arrival || !isCron) {
         notify3('QQ音乐 · ' + VERSION, parts[0], parts.slice(1).join('\n'));

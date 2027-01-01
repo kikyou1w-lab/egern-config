@@ -234,8 +234,10 @@ function pmAmount(result, fallback) {
     return null;
   };
   const numeric = scan(result);
+  if (numeric !== null && numeric > 0) return numeric;
+  const hint = pmHintAmount(result); // bonus为0时仍解析bonusHint,文案有奖励以文案为准
+  if (hint !== null && hint > 0) return hint;
   if (numeric !== null) return numeric;
-  const hint = pmHintAmount(result);
   if (hint !== null) return hint;
   return fallback;
 }
@@ -611,7 +613,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
   const ids = Object.keys(store);
   if (!ids.length) { if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '未抓到任何账号', '请打开 PingMe 进「我的」页等待余额加载完成触发抓包; 若已进过仍提示, 检查 MITM 包含为纯域名 api.pingmeapp.net'); return { attempted: true }; }
   const output = [];
-  let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false, anyExhausted = false, authFailed = false;
+  let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false, anyFail = false, anyExhausted = false, authFailed = false;
   const agg = { balanceDelta: null, beforeBalance: null, checkinState: '', checkinReason: '', videoState: '', videoReason: '', videoOK: 0 };
   const mergeProg = prog => {
     if (!prog) return;
@@ -653,8 +655,11 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
       mergeProg(r.progress);
       if (r.exhausted) anyExhausted = true;
       anyOk = true;
+      // 部分成功不算全成功: 签到/视频任一出错即记失败,成功节流不生效
+      if (r.progress&&(r.progress.checkinState==='error'||r.progress.videoState==='error')) anyFail = true;
     }
     catch (e) {
+      anyFail = true;
       const prog = e && e.pmProgress;
       if (prog && (prog.checkin > 0 || prog.video > 0)) {
         sumCheckin += prog.checkin || 0;
@@ -678,7 +683,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
   if (needRecheck) st.recheckDone = true;
   if (isCron) st.cronRuns = Number(st.cronRuns || 0) + 1;
   st.lastDoneAt = doneAt;
-  if (anyOk && !authFailed) { st.lastSuccessAt = doneAt; st.lastFailAt = 0; st.authBlockedUntil = 0; }
+  if (anyOk && !anyFail && !authFailed) { st.lastSuccessAt = doneAt; st.lastFailAt = 0; st.authBlockedUntil = 0; }
   else {
     st.lastFailAt = doneAt;
     if (authFailed) st.authBlockedUntil = doneAt + 2 * 60 * 60 * 1000; // 鉴权失败 cron 静默2小时，防反复刷失效 CK

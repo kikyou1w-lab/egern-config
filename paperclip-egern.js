@@ -23,7 +23,7 @@
 const _unwrapTimer=f=>{ let g=f; while(g&&g.__pcOrig) g=g.__pcOrig; return g; };
 const ORIG_SET_TIMEOUT=_unwrapTimer(globalThis.setTimeout),ORIG_CLEAR_TIMEOUT=_unwrapTimer(globalThis.clearTimeout);
 const ORIG_SET_INTERVAL=_unwrapTimer(globalThis.setInterval),ORIG_CLEAR_INTERVAL=_unwrapTimer(globalThis.clearInterval);
-const RUNNER_VER='20270101b';
+const RUNNER_VER='20270101c';
 const REGISTRY = {"签到汇总": {"key": "summary", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/summary/summary.js", "arg": "summary", "kind": "summary"}, "123网盘社区签到": {"key": "pan1", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/pan1/pan1.js", "arg": "merge", "kind": "checkin"}, "AgentRouter 签到": {"key": "agentrouter", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/agentrouter/agentrouter.js", "arg": "merge", "kind": "checkin"}, "百度网盘成长值签到": {"key": "baidunetdisk", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/baidunetdisk/baidunetdisk.js", "arg": "merge", "kind": "checkin"}, "北京华联签到": {"key": "bhg", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/bhg/bhg.js", "arg": "merge", "kind": "checkin"}, "高德地图签到": {"key": "amap", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/amap/amap.js", "arg": "merge", "kind": "checkin"}, "哈啰签到": {"key": "hellobike", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/hellobike/hellobike.js", "arg": "merge", "kind": "checkin"}, "爱康签到": {"key": "ikang", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/ikang/ikang.js", "arg": "merge", "kind": "checkin"}, "海底捞签到": {"key": "haidilao", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/haidilao/haidilao.js", "arg": "merge", "kind": "checkin"}, "惠省红包墙领券": {"key": "huisheng", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/huisheng/huisheng.js", "arg": "merge", "kind": "checkin"}, "徕芬签到": {"key": "laifen", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/laifen/laifen.js", "arg": "merge", "kind": "checkin"}, "灵狐灵购签到": {"key": "linghu", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/linghu/linghu.js", "arg": "merge", "kind": "checkin"}, "林里签到": {"key": "linli", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/linli/linli.js", "arg": "merge", "kind": "checkin"}, "龙德广场签到": {"key": "longde", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/longde/longde.js", "arg": "merge", "kind": "checkin"}, "龙湖天街签到": {"key": "lhtj", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/lhtj/lhtj.js", "arg": "merge", "kind": "checkin"}, "龙湖天街 App 签到": {"key": "lhtj_app", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/lhtj/lhtj.js", "arg": "merge", "kind": "checkin"}, "名创优品签到": {"key": "miniso", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/miniso/miniso.js", "arg": "merge", "kind": "checkin"}, "米游社签到": {"key": "mihoyo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/mihoyo/mihoyo.js", "arg": "merge", "kind": "checkin"}, "NodeSeek 签到": {"key": "nodeseek", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/nodeseek/nodeseek.js", "arg": "merge", "kind": "checkin"}, "泡泡玛特签到": {"key": "ppmt", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/ppmt/ppmt.js", "arg": "merge", "kind": "checkin"}, "QQ 音乐每日任务": {"key": "qqmusic", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/qqmusic/qqmusic.js", "arg": "merge", "kind": "checkin"}, "QQ 音乐定时金币": {"key": "qqmusic", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/qqmusic/qqmusic.js", "arg": "merge", "kind": "checkin"}, "QQ 音乐红包雨": {"key": "qqmusic", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/qqmusic/qqmusic.js", "arg": "merge", "kind": "checkin"}, "扫描全能王抽奖": {"key": "camscanner", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/camscanner/camscanner.js", "arg": "merge", "kind": "checkin"}, "什么值得买签到": {"key": "smzdm", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/smzdm/smzdm.js", "arg": "merge", "kind": "checkin"}, "拼多多签到": {"key": "pinduoduo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/pinduoduo/pinduoduo.js", "arg": "merge", "kind": "checkin"}, "中国联通签到": {"key": "unicom", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/unicom/unicom.js", "arg": "merge", "kind": "checkin"}, "顺丰速运签到": {"key": "sfexpress", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/sfexpress/sfexpress.js", "arg": "merge", "kind": "checkin"}, "腾讯视频签到": {"key": "tenvideo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/tenvideo/tenvideo.js", "arg": "merge", "kind": "checkin"}, "听听FM 签到": {"key": "tingtingfm", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/tingtingfm/tingtingfm.js", "arg": "merge", "kind": "checkin"}, "途虎养车签到": {"key": "tuhu", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/tuhu/tuhu.js", "arg": "merge", "kind": "checkin"}, "万达电影签到": {"key": "wanda", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/wanda/wanda.js", "arg": "merge", "kind": "checkin"}, "网上国网签到": {"key": "sgcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/sgcc/sgcc.js", "arg": "merge", "kind": "checkin"}, "网易云签到": {"key": "netease", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/netease/netease.js", "arg": "merge", "kind": "checkin"}, "微博超话签到": {"key": "weibotalk", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/weibotalk/weibotalk.js", "arg": "merge", "kind": "checkin"}, "味多美签到": {"key": "wedome", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/wedome/wedome.js", "arg": "merge", "kind": "checkin"}, "WPS 签到与福利": {"key": "wps", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/wps/wps.js", "arg": "merge", "kind": "checkin"}, "小黑盒签到": {"key": "heybox", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/heybox/heybox.js", "arg": "merge", "kind": "checkin"}, "小米抽奖签到": {"key": "milottery", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/milottery/milottery.js", "arg": "merge", "kind": "checkin"}, "小米商城签到": {"key": "mishop", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/mishop/mishop.js", "arg": "merge", "kind": "checkin"}, "小米有品签到": {"key": "youpin", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/youpin/youpin.js", "arg": "merge", "kind": "checkin"}, "一点万象签到": {"key": "newmixc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/newmixc/newmixc.js", "arg": "merge", "kind": "checkin"}, "影视飓风签到": {"key": "youzan", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/youzan/youzan.js", "arg": "merge", "kind": "checkin"}, "中国移动签到": {"key": "cmcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/cmcc/cmcc.js", "arg": "merge", "kind": "checkin"}, "追觅签到": {"key": "dreame", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/dreame/dreame.js", "arg": "merge", "kind": "checkin"}, "签到战报": {"key": "summary", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/summary/summary.js", "arg": "summary", "kind": "report"}, "123网盘社区签到·手动": {"key": "pan1", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/pan1/pan1.js", "arg": "merge", "kind": "manual"}, "AgentRouter 签到·手动": {"key": "agentrouter", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/agentrouter/agentrouter.js", "arg": "merge", "kind": "manual"}, "百度网盘成长值签到·手动": {"key": "baidunetdisk", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/baidunetdisk/baidunetdisk.js", "arg": "merge", "kind": "manual"}, "北京华联签到·手动": {"key": "bhg", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/bhg/bhg.js", "arg": "merge", "kind": "manual"}, "高德地图签到·手动": {"key": "amap", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/amap/amap.js", "arg": "merge", "kind": "manual"}, "哈啰签到·手动": {"key": "hellobike", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/hellobike/hellobike.js", "arg": "merge", "kind": "manual"}, "爱康签到·手动": {"key": "ikang", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/ikang/ikang.js", "arg": "merge", "kind": "manual"}, "海底捞签到·手动": {"key": "haidilao", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/haidilao/haidilao.js", "arg": "merge", "kind": "manual"}, "惠省红包墙领券·手动": {"key": "huisheng", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/huisheng/huisheng.js", "arg": "merge", "kind": "manual"}, "徕芬签到·手动": {"key": "laifen", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/laifen/laifen.js", "arg": "merge", "kind": "manual"}, "灵狐灵购签到·手动": {"key": "linghu", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/linghu/linghu.js", "arg": "merge", "kind": "manual"}, "林里签到·手动": {"key": "linli", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/linli/linli.js", "arg": "merge", "kind": "manual"}, "龙德广场签到·手动": {"key": "longde", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/longde/longde.js", "arg": "merge", "kind": "manual"}, "龙湖天街签到·手动": {"key": "lhtj", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/lhtj/lhtj.js", "arg": "merge", "kind": "manual"}, "龙湖天街 App 签到·手动": {"key": "lhtj_app", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/lhtj/lhtj.js", "arg": "merge", "kind": "manual"}, "名创优品签到·手动": {"key": "miniso", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/miniso/miniso.js", "arg": "merge", "kind": "manual"}, "米游社签到·手动": {"key": "mihoyo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/mihoyo/mihoyo.js", "arg": "merge", "kind": "manual"}, "NodeSeek 签到·手动": {"key": "nodeseek", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/nodeseek/nodeseek.js", "arg": "merge", "kind": "manual"}, "泡泡玛特签到·手动": {"key": "ppmt", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/ppmt/ppmt.js", "arg": "merge", "kind": "manual"}, "QQ 音乐·手动": {"key": "qqmusic", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/qqmusic/qqmusic.js", "arg": "merge", "kind": "manual"}, "扫描全能王抽奖·手动": {"key": "camscanner", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/camscanner/camscanner.js", "arg": "merge", "kind": "manual"}, "什么值得买签到·手动": {"key": "smzdm", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/smzdm/smzdm.js", "arg": "merge", "kind": "manual"}, "拼多多签到·手动": {"key": "pinduoduo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/pinduoduo/pinduoduo.js", "arg": "merge", "kind": "manual"}, "中国联通签到·手动": {"key": "unicom", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/unicom/unicom.js", "arg": "merge", "kind": "manual"}, "顺丰速运签到·手动": {"key": "sfexpress", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/sfexpress/sfexpress.js", "arg": "merge", "kind": "manual"}, "腾讯视频签到·手动": {"key": "tenvideo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/tenvideo/tenvideo.js", "arg": "merge", "kind": "manual"}, "听听FM 签到·手动": {"key": "tingtingfm", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/tingtingfm/tingtingfm.js", "arg": "merge", "kind": "manual"}, "途虎养车签到·手动": {"key": "tuhu", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/tuhu/tuhu.js", "arg": "merge", "kind": "manual"}, "万达电影签到·手动": {"key": "wanda", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/wanda/wanda.js", "arg": "merge", "kind": "manual"}, "网上国网签到·手动": {"key": "sgcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/sgcc/sgcc.js", "arg": "merge", "kind": "manual"}, "网易云签到·手动": {"key": "netease", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/netease/netease.js", "arg": "merge", "kind": "manual"}, "微博超话签到·手动": {"key": "weibotalk", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/weibotalk/weibotalk.js", "arg": "merge", "kind": "manual"}, "味多美签到·手动": {"key": "wedome", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/wedome/wedome.js", "arg": "merge", "kind": "manual"}, "WPS 签到与福利·手动": {"key": "wps", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/wps/wps.js", "arg": "merge", "kind": "manual"}, "小黑盒签到·手动": {"key": "heybox", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/heybox/heybox.js", "arg": "merge", "kind": "manual"}, "小米抽奖签到·手动": {"key": "milottery", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/milottery/milottery.js", "arg": "merge", "kind": "manual"}, "小米商城签到·手动": {"key": "mishop", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/mishop/mishop.js", "arg": "merge", "kind": "manual"}, "小米有品签到·手动": {"key": "youpin", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/youpin/youpin.js", "arg": "merge", "kind": "manual"}, "一点万象签到·手动": {"key": "newmixc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/newmixc/newmixc.js", "arg": "merge", "kind": "manual"}, "影视飓风签到·手动": {"key": "youzan", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/youzan/youzan.js", "arg": "merge", "kind": "manual"}, "中国移动签到·手动": {"key": "cmcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/cmcc/cmcc.js", "arg": "merge", "kind": "manual"}, "追觅签到·手动": {"key": "dreame", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/dreame/dreame.js", "arg": "merge", "kind": "manual"}, "签到汇总·手动": {"key": "summary", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/summary/summary.js", "arg": "summary", "kind": "summary_manual"}, "Paperclip签到汇总": {"key": "summary", "url": "", "arg": "", "kind": "widget"}, "微博超话 Cookie": {"key": "weibotalk", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/weibotalk/weibotalk.cookie.js", "arg": "", "kind": "cookie"}, "腾讯视频 Cookie": {"key": "tenvideo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/tenvideo/tenvideo.js", "arg": "", "kind": "cookie"}, "米游社 Cookie": {"key": "mihoyo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/mihoyo/mihoyo.cookie.js", "arg": "", "kind": "cookie"}, "一点万象 Cookie": {"key": "newmixc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/newmixc/newmixc.cookie.js", "arg": "", "kind": "cookie"}, "小米商城 Cookie": {"key": "mishop", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/mishop/mishop.cookie.js", "arg": "", "kind": "cookie"}, "小米抽奖 Cookie": {"key": "milottery", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/milottery/milottery.js", "arg": "", "kind": "cookie"}, "有品 Cookie": {"key": "youpin", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/youpin/youpin.js", "arg": "", "kind": "cookie"}, "龙湖App Cookie": {"key": "lhtj_app", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/lhtj/lhtj.js", "arg": "", "kind": "cookie"}, "QQ音乐 Cookie": {"key": "qqmusic", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/qqmusic/qqmusic.js", "arg": "", "kind": "cookie"}, "万达电影 Cookie": {"key": "wanda", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/wanda/wanda.cookie.js", "arg": "", "kind": "cookie"}, "听听FM Cookie": {"key": "tingtingfm", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/tingtingfm/tingtingfm.js", "arg": "", "kind": "cookie"}, "WPS Cookie": {"key": "wps", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/wps/wps.cookie.js", "arg": "", "kind": "cookie"}, "扫描全能王 Cookie": {"key": "camscanner", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/camscanner/camscanner.cookie.js", "arg": "", "kind": "cookie"}, "追觅 Cookie": {"key": "dreame", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/dreame/dreame.js", "arg": "", "kind": "cookie"}, "灵狐灵购 Cookie": {"key": "linghu", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/linghu/linghu.js", "arg": "", "kind": "cookie"}, "NodeSeek Cookie": {"key": "nodeseek", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/nodeseek/nodeseek.cookie.js", "arg": "", "kind": "cookie"}, "123社区 Cookie": {"key": "pan1", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/pan1/pan1.js", "arg": "", "kind": "cookie"}, "百度网盘 Cookie": {"key": "baidunetdisk", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/baidunetdisk/baidunetdisk.js", "arg": "", "kind": "cookie"}, "徕芬 Cookie": {"key": "laifen", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/laifen/laifen.js", "arg": "", "kind": "cookie"}, "顺丰速运 Cookie": {"key": "sfexpress", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/sfexpress/sfexpress.js", "arg": "", "kind": "cookie"}, "网易云 Cookie": {"key": "netease", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/netease/netease.js", "arg": "", "kind": "cookie"}, "高德地图 Cookie": {"key": "amap", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/amap/amap.js", "arg": "", "kind": "cookie"}, "高德地图 Cookie 2": {"key": "amap", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/amap/amap.js", "arg": "", "kind": "cookie"}, "哈啰 Cookie": {"key": "hellobike", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/hellobike/hellobike.js", "arg": "", "kind": "cookie"}, "爱康 Cookie": {"key": "ikang", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/ikang/ikang.js", "arg": "", "kind": "cookie"}, "什么值得买 Cookie": {"key": "smzdm", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/smzdm/smzdm.js", "arg": "", "kind": "cookie"}, "拼多多 Cookie": {"key": "pinduoduo", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/pinduoduo/pinduoduo.js", "arg": "", "kind": "cookie"}, "中国移动 Cookie": {"key": "cmcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/cmcc/cmcc.js", "arg": "", "kind": "cookie"}, "中国移动 Cookie 2": {"key": "cmcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/cmcc/cmcc.js", "arg": "", "kind": "cookie"}, "中国移动 Cookie 3": {"key": "cmcc", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/cmcc/cmcc.js", "arg": "", "kind": "cookie"}, "中国联通 Cookie": {"key": "unicom", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/unicom/unicom.js", "arg": "", "kind": "cookie"}, "中国联通 Cookie 2": {"key": "unicom", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/unicom/unicom.js", "arg": "", "kind": "cookie"}, "中国联通 Cookie 3": {"key": "unicom", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/unicom/unicom.js", "arg": "", "kind": "cookie"}, "小黑盒 Cookie": {"key": "heybox", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/app/heybox/heybox.js", "arg": "", "kind": "cookie"}, "泡泡玛特 Cookie": {"key": "ppmt", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/ppmt/ppmt.js", "arg": "", "kind": "cookie"}, "途虎养车 Cookie": {"key": "tuhu", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/tuhu/tuhu.js", "arg": "", "kind": "cookie"}, "海底捞 Cookie": {"key": "haidilao", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/haidilao/haidilao.js", "arg": "", "kind": "cookie"}, "惠省红包墙 Cookie": {"key": "huisheng", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/huisheng/huisheng.cookie.js", "arg": "", "kind": "cookie"}, "名创优品 Cookie": {"key": "miniso", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/miniso/miniso.js", "arg": "", "kind": "cookie"}, "北京华联 Cookie": {"key": "bhg", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/bhg/bhg.js", "arg": "", "kind": "cookie"}, "龙德广场 Cookie": {"key": "longde", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/longde/longde.js", "arg": "", "kind": "cookie"}, "龙湖天街 Cookie": {"key": "lhtj", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/lhtj/lhtj.js", "arg": "", "kind": "cookie"}, "味多美 Cookie": {"key": "wedome", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/wedome/wedome.js", "arg": "", "kind": "cookie"}, "林里 Cookie": {"key": "linli", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/linli/linli.js", "arg": "", "kind": "cookie"}, "影视飓风 Cookie": {"key": "youzan", "url": "https://raw.githubusercontent.com/MaYIHEI/paperclip/refs/heads/main/miniprogram/youzan/youzan.js", "arg": "", "kind": "cookie"}};
 const SWITCHES = {"pan1": "123网盘社区签到", "agentrouter": "AgentRouter 签到", "baidunetdisk": "百度网盘成长值签到", "bhg": "北京华联签到", "amap": "高德地图签到", "hellobike": "哈啰签到", "ikang": "爱康签到", "haidilao": "海底捞签到", "huisheng": "惠省红包墙领券", "laifen": "徕芬签到", "linghu": "灵狐灵购签到", "linli": "林里签到", "longde": "龙德广场签到", "lhtj": "龙湖天街签到", "lhtj_app": "龙湖天街 App 签到", "miniso": "名创优品签到", "mihoyo": "米游社签到", "nodeseek": "NodeSeek 签到", "ppmt": "泡泡玛特签到", "qqmusic": "QQ 音乐", "camscanner": "扫描全能王抽奖", "smzdm": "什么值得买签到", "pinduoduo": "拼多多签到", "unicom": "中国联通签到", "sfexpress": "顺丰速运签到", "tenvideo": "腾讯视频签到", "tingtingfm": "听听FM 签到", "tuhu": "途虎养车签到", "wanda": "万达电影签到", "sgcc": "网上国网签到", "netease": "网易云签到", "weibotalk": "微博超话签到", "wedome": "味多美签到", "wps": "WPS 签到与福利", "heybox": "小黑盒签到", "milottery": "小米抽奖签到", "mishop": "小米商城签到", "youpin": "小米有品签到", "newmixc": "一点万象签到", "youzan": "影视飓风签到", "cmcc": "中国移动签到", "dreame": "追觅签到"};
 
@@ -50,7 +50,7 @@ function summaryArg(ctx){
 function ckState(ctx,key){ try{ return ctx.storage.getJSON('paperclip_ck_state_'+key)||{}; }catch(e){ return {}; } }
 function setCkState(ctx,key,st){ try{ ctx.storage.setJSON('paperclip_ck_state_'+key,st); }catch(e){} }
 const CK_OK_RE=/Cookie\s*获取成功|获取成功|保存成功|抓取成功|已自动更新|已获取[^，。\n]{0,12}Cookie|Cookie\s*已(保存|更新|获取)|标识已保存/i;
-const CK_BAD_RE=/CK\s*(已)?(失效|过期|无效)|Cookie\s*(可能)?(已)?(失效|过期|无效|解析失败|不完整|格式错误)|token\s*(已)?(失效|过期|无效)|openid\s*(已)?失效|会话(密钥)?\s*(已)?失效|s_k\s*(已)?过期|刷新\s*vusession\s*失败|缺\s*refresh_token|用户信息失效|请求已过期|not\s*login|未登录|重新登录|需要去登录|登录(态|状态)?\s*(已)?(失效|过期)|凭证(已)?(失效|过期)|重抓|请重新抓|重新抓取|重新触发抓取|重新打开页面抓取|重新获取\s*Cookie|重进[^，。\n]{0,10}抓取|重新进入[^，。\n]{0,10}抓取/i;
+const CK_BAD_RE=/CK\s*(已)?(失效|过期|无效)|Cookie\s*(可能)?(已)?(失效|过期|无效|解析失败|不完整|格式错误)|token\s*(已)?(失效|过期|无效)|openid\s*(已)?失效|会话(密钥)?\s*(已)?失效|s_k\s*(已)?过期|刷新\s*vusession\s*失败|缺\s*refresh_token|用户信息失效|请求已过期|not\s*login|未登录|重新登录|需要去登录|登录(态|状态)?\s*(已)?(失效|过期)|凭证(已)?(失效|过期)|请重新抓|重新抓取|重新触发抓取|重新打开页面抓取|重新获取\s*Cookie|重进[^，。\n]{0,10}抓取|重新进入[^，。\n]{0,10}抓取/i;
 // 否定/条件句守卫: 这些文案里带失效字样但不是真失效, 判定前先剔掉
 function stripGuards(t){
   return String(t||'')
@@ -70,7 +70,7 @@ function budgetMs(entry,name){
   if(entry.kind==='report') return 60000;
   if(entry.kind==='summary'||entry.kind==='summary_manual') return 90000;
   if(entry.key==='qqmusic') return 240000; // 默认关;老板手动开也只给240秒主动收尾,不再挂满600
-  if(entry.key==='netease') return 120000; // 2027-01-01: 170仍挂满240被强杀,降120+排空8秒,模块240前必结束
+  if(entry.key==='netease') return 175000; // 审计:175+排空8秒<模块240;请求封顶按账号数放大(见send),不再120腰斩多账号
   if(entry.key==='cmcc') return 240000; // 默认关;手动开模块300内收尾
   if(entry.key==='sgcc') return 120000;
   if(['wps','milottery','agentrouter'].includes(entry.key)) return 400000;
@@ -80,6 +80,7 @@ async function runOriginal(ctx,entry,hooks,name){
   // 2026-12-31 真机「腾讯视频 Cookie」超时: 每次运行联网拉原脚本, 拉取上限 60 秒
   // 与模块 timeout 60 秒叠满, 网慢就被终止。改: 拉取限时 15 秒 + 成功后存缓存,
   // 拉不到/超时用上次缓存原样跑, 抓 CK 不再被拉脚本拖死。
+  const validCode=c=>!!c&&c.length>=50&&!/^\s*</.test(c)&&!/^\s*<!doctype/i.test(c)&&(c.includes('$done')||c.includes('Env')||c.includes('checkinReport')||c.includes('$persistentStore')||c.includes('$notification')||c.includes('function'));
   const cacheKey='paperclip_script_cache_'+entry.key+'_'+entry.kind;
   const cacheAtKey=cacheKey+'_at';
   const CACHE_TTL_MS=24*3600*1000; // 缓存过期刷新: 抓凭证/汇总缓存存满24小时重拉上游, 拉不到用旧缓存不挂
@@ -92,7 +93,7 @@ async function runOriginal(ctx,entry,hooks,name){
     const cached=ctx.storage.get(cacheKey)||'';
     const cachedAt=Number(ctx.storage.get(cacheAtKey)||0);
     // 未过期才直接用缓存; 过期/无时间戳(旧缓存)走下面重拉, 拉失败再回退旧缓存
-    if(cached&&cached.length>=50&&cachedAt&&Date.now()-cachedAt<CACHE_TTL_MS) code=cached;
+    if(validCode(cached)&&cachedAt&&Date.now()-cachedAt<CACHE_TTL_MS&&cachedAt<=Date.now()) code=cached;
   }catch(e){} }
   if(!code||code.length<50){
     try{
@@ -102,13 +103,13 @@ async function runOriginal(ctx,entry,hooks,name){
           if(resp.status>=400) throw new Error('拉取原脚本 HTTP '+resp.status); return await resp.text(); })(),
         new Promise((_,rej)=>{ fetchTimer=ORIG_SET_TIMEOUT(()=>rej(new Error('拉取原脚本超时')),12000); })
       ]).finally(()=>{ try{ORIG_CLEAR_TIMEOUT(fetchTimer);}catch(e){} });
-      if(code&&code.length>=50){ try{ ctx.storage.set(cacheKey,code); ctx.storage.set(cacheAtKey,String(Date.now())); }catch(e){} }
+      if(validCode(code)){ try{ ctx.storage.set(cacheKey,code); ctx.storage.set(cacheAtKey,String(Date.now())); }catch(e){} }
     }catch(e){ code=''; }
   }
-  if(!code||code.length<50){
+  if(!validCode(code)){
     try{ code=ctx.storage.get(cacheKey)||''; }catch(e){}
   }
-  if(!code||code.length<50) throw new Error('拉取原脚本失败且无缓存');
+  if(!validCode(code)) throw new Error('拉取原脚本失败且无缓存');
   let doneVal, doneResolve;
   const donePromise=new Promise(r=>{doneResolve=r;});
   // 2027-01-01 根因: 内部预算到点只是让运行器 return, eval 出的上游异步循环
@@ -119,7 +120,7 @@ async function runOriginal(ctx,entry,hooks,name){
   const _setTimeout=ORIG_SET_TIMEOUT,_clearTimeout=ORIG_CLEAR_TIMEOUT;
   const _setInterval=ORIG_SET_INTERVAL,_clearInterval=ORIG_CLEAR_INTERVAL;
   const timeoutMs0=budgetMs(entry,name);
-  const deadlineAt=Date.now()+timeoutMs0;
+  let deadlineAt=Infinity; // 审计:deadline在eval前才起算,拉脚本/读body不吃签到预算
   let finished=false,draining=false,drainCbs=0,reqCount=0;
   const liveTimers=new Map(); const pendingHttp=new Set(); let statusPoll=null;
   let wrapST=null,wrapSI=null,wrapCT=null,wrapCI=null;
@@ -139,9 +140,9 @@ async function runOriginal(ctx,entry,hooks,name){
     console.log('[paperclip] '+name+' 预算到点排空 runner '+RUNNER_VER);
     if(statusPoll){ try{_clearInterval(statusPoll);}catch(e){} statusPoll=null; }
     const https=[...pendingHttp]; pendingHttp.clear();
-    https.forEach(cb=>{ try{cb('内部预算超时',null,null);}catch(e){} });
+    https.forEach(cb=>{ if(finished)return; try{cb('内部预算超时',null,null);}catch(e){} });
     const timers=[...liveTimers.values()]; liveTimers.forEach((v,id)=>{ try{_clearTimeout(id);}catch(e){} try{_clearInterval(id);}catch(e){} }); liveTimers.clear();
-    timers.forEach(t=>{ if(!t.interval&&drainCbs<1000){ drainCbs++; try{t.fn(...t.args);}catch(e){} } });
+    timers.forEach(t=>{ if(finished)return; if(!t.interval&&drainCbs<1000){ drainCbs++; try{t.fn(...t.args);}catch(e){} } });
     _setTimeout(()=>{ finish(); if(onHard)onHard(); },8000); };
   const resolveDone=v=>{ finish(); doneResolve(v); };
   // header 大小写各引擎不一, 原样保留再补一份小写键, 脚本按哪种大小写取都能拿到
@@ -149,8 +150,9 @@ async function runOriginal(ctx,entry,hooks,name){
     try{ Object.keys(h||{}).forEach(k=>{ if(typeof h[k]==='string')o[k]=h[k]; }); }catch(e){}
     Object.keys(o).forEach(k=>{ const lk=k.toLowerCase(); if(!(lk in o))o[lk]=o[k]; }); return o; };
   let reqBody='', respBody='';
-  const readText=async obj=>{ try{ return await Promise.race([obj.text(),
-    new Promise(r=>setTimeout(()=>r(''),5000))]); }catch(e){ return ''; } };
+  const readText=async obj=>{ let rt; try{ return await Promise.race([obj.text(),
+    new Promise(r=>{ rt=ORIG_SET_TIMEOUT(()=>r(''),5000); })]); }catch(e){ return ''; }
+    finally{ try{ORIG_CLEAR_TIMEOUT(rt);}catch(e){} } };
   if(ctx.request) reqBody=await readText(ctx.request);
   if(ctx.response) respBody=await readText(ctx.response);
   const G=globalThis;
@@ -177,23 +179,48 @@ async function runOriginal(ctx,entry,hooks,name){
                  headers:hdrs(ctx.request.headers),body:reqBody}; else delete G.$request;
   if(ctx.response) G.$response={status:ctx.response.status,headers:hdrs(ctx.response.headers),body:respBody};
   else delete G.$response;
+  // 状态写穿守卫(审计): eval前快照 status/detail; finished后迟到写一律丢弃;
+  // draining排空期降级写丢弃(今日ok不被超时fail/cookie盖掉),只许升级或同级。
+  const snap={}; const snapInit={};
+  const snapOf=k=>{ if(!(k in snap)){ try{ snap[k]=ctx.storage.get(k)||''; }catch(e){ snap[k]=''; }
+    if(!(k in snapInit)) snapInit[k]=snap[k]; } return snap[k]; };
+  const rankOf=raw=>{ try{ const o=JSON.parse(raw||'null'); if(!o)return -1;
+    return o.s==='ok'?3:o.s==='cookie'?2:o.s==='fail'?1:o.s==='none'?0:-1; }catch(e){ return -1; } };
+  const isTodayRaw=raw=>{ try{ const o=JSON.parse(raw||'null'); if(!o||!o.t)return false;
+    const tt=o.t<1e12?o.t*1000:o.t; const d=new Date(tt);
+    return (d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'))===todayStr();
+    }catch(e){ return false; } };
   G.$persistentStore={
     read:k=>{ try{
       if(entry.key==='summary'){
         if(/_(status|detail)$/.test(k)){ const kk=k.replace(/_(status|detail)$/,'');
-          if(SWITCHES[kk]&&disabled(ctx,kk)) return ''; }
+          if(!SWITCHES[kk]||disabled(ctx,kk)) return '';
+          if(/_status$/.test(k)){ const raw=ctx.storage.get(k)||'';
+            if(raw&&!isTodayRaw(raw)) return JSON.stringify({s:'none',msg:'今日待跑',t:Date.now()}); } }
         if(k==='checkin_registry'){ try{ const reg=JSON.parse(ctx.storage.get(k)||'{}')||{};
           Object.keys(reg).forEach(rk=>{ const kk=rk.replace(/_status$/,'');
-            if(SWITCHES[kk]&&disabled(ctx,kk)) delete reg[rk]; });
+            if(!SWITCHES[kk]||disabled(ctx,kk)) delete reg[rk]; }); // registry只保留启用项
           return JSON.stringify(reg); }catch(e){ return '{}'; } }
       }
       const v=ctx.storage.get(k); return v==null?'':v; }catch(e){ return ''; } },
-    write:(v,k)=>{ try{ ctx.storage.set(k,String(v)); return true; }catch(e){ return false; } } };
+    write:(v,k)=>{ try{
+      if(/_(status|detail)$/.test(k)||k==='checkin_registry'){
+        if(finished) return true; // 收尾后迟到写丢弃,防旧轮盖新状态
+        if(draining){
+          const old=snapOf(k);
+          if(/_status$/.test(k)&&isTodayRaw(old)&&rankOf(String(v))<rankOf(old)) return true; // 降级写丢弃
+          if(/_detail$/.test(k)&&rankOf(snapOf(k.replace(/_detail$/,'_status')))===3&&isTodayRaw(snapOf(k.replace(/_detail$/,'_status')))) return true;
+        }
+      }
+      ctx.storage.set(k,String(v));
+      if(/_(status|detail)$/.test(k)) snap[k]=String(v); // 守卫基准随本轮成功写更新,排空降级与最新比
+      return true; }catch(e){ return false; } } };
   const NO_CK_RE=/未抓取|缺少\s*Cookie|未获取[^，。\n]{0,8}(cookie|CK)|请更新\s*cookie|更新\s*Cookie|未抓到|没有\s*Cookie|cookie\s*为空|未获取到\s*cookie/i;
   const postNotify=(t,s2,b)=>{
+      if(finished) return; // 审计:先查finished,迟到通知不记账不弹
       const text=[t,s2,b].filter(Boolean).join(' ');
+      if(draining&&/失败|异常|超时|失效|错误/.test(text)) return; // 排空期超时连锁失败通知丢弃
       if(hooks&&hooks.onNotify) hooks.onNotify(text);
-      if(finished) return;
       // 无 CK/失败通知节流: 统一汇总模式下结果进汇总即可, 不再单独刷屏
       // (贴吧/B站类无CK每天刷失败即此类; 本合集无此二入口, 同类文案一并挡);
       // 非汇总模式同类每天最多弹1次。手动入口照常弹。
@@ -218,7 +245,10 @@ async function runOriginal(ctx,entry,hooks,name){
   G.$notify=postNotify;
   const send=(method,req,cb)=>{
     reqCount++;
-    const reqCap=entry.key==='netease'?45:200;
+    let reqCap=200;
+    if(entry.key==='netease'){ let acc=1; try{ const a=JSON.parse(ctx.storage.get('netease_cookie')||'[]');
+      if(Array.isArray(a)&&a.length) acc=a.length; }catch(e){}
+      reqCap=Math.min(120,45*acc); } // 审计:封顶按账号数放大,上限120
     if(finished||draining||reqCount>reqCap){ // 排空/超封顶: 立刻失败回调推进上游收尾,不挂起
       if(drainCbs<1000){ drainCbs++; _setTimeout(()=>{ try{cb(finished||draining?'内部预算超时':'请求数超上限',null,null);}catch(e){} },0); }
       return; }
@@ -251,6 +281,36 @@ async function runOriginal(ctx,entry,hooks,name){
   G.$httpClient={ get:(req,cb)=>send('GET',req,cb), post:(req,cb)=>send('POST',req,cb),
                   put:(req,cb)=>send('PUT',req,cb), delete:(req,cb)=>send('DELETE',req,cb),
                   head:(req,cb)=>send('HEAD',req,cb), patch:(req,cb)=>send('PATCH',req,cb) };
+  // fetch/XHR 封到同一 send(审计): 上游若改用 fetch/XHR 也受封顶/排空/finished 约束,不绕路
+  G.fetch=(input,init)=>new Promise((resolve,reject)=>{
+    const url=typeof input==='string'?input:String((input&&input.url)||'');
+    const method=String((init&&init.method)||(input&&input.method)||'GET').toUpperCase();
+    const headers=(init&&init.headers)||{};
+    const body=init&&init.body!=null?init.body:undefined;
+    send(method,{url,headers,body},(err,out,data)=>{
+      if(finished) return reject(new Error('已收尾'));
+      if(err) return reject(new Error(String(err)));
+      const hd=out.headers||{};
+      resolve({status:out.status,ok:out.status>=200&&out.status<300,headers:{
+        get:n=>{ const k=Object.keys(hd).find(x=>x.toLowerCase()===String(n).toLowerCase()); return k?hd[k]:null; },
+        forEach:f=>Object.keys(hd).forEach(k=>f(hd[k],k))},
+        text:async()=>data||'',json:async()=>JSON.parse(data||'{}')});
+    });
+  });
+  G.XMLHttpRequest=class{
+    constructor(){ this.headers={}; this.readyState=0; this.status=0; this.responseText=''; }
+    open(m,u){ this.method=String(m||'GET').toUpperCase(); this.url=u; this.readyState=1; }
+    setRequestHeader(k,v){ this.headers[k]=v; }
+    getResponseHeader(n){ const hd=this._hd||{}; const k=Object.keys(hd).find(x=>x.toLowerCase()===String(n).toLowerCase()); return k?hd[k]:null; }
+    send(body){ send(this.method||'GET',{url:this.url,headers:this.headers,body},(err,out,data)=>{
+      if(finished) return;
+      this.readyState=4;
+      if(err){ this.status=0; if(this.onerror)this.onerror(new Error(String(err))); return; }
+      this.status=out.status; this._hd=out.headers||{}; this.responseText=data||''; this.response=data||'';
+      if(this.onreadystatechange)this.onreadystatechange();
+      if(this.onload)this.onload();
+    }); }
+  };
   G.$done=v=>{ doneVal=v||{}; resolveDone(doneVal); };
   // 包装全局定时器跟踪上游 sleep/interval: 超出整轮预算的长睡直接不排
   // (循环停在原地等预算收尾, 不再睡过头被平台强杀); 收尾后新定时器一律不排。
@@ -271,44 +331,79 @@ async function runOriginal(ctx,entry,hooks,name){
   wrapCI.__pcOrig=_clearInterval; G.clearInterval=wrapCI;
   // 原脚本为顶层语句 + 异步回调, eval 后等 $done; 预算到点主动收尾(见上)
   let timer; const timeoutPromise=new Promise(r=>{ timer=_setTimeout(()=>startDrain(()=>r({__timeout:true})),timeoutMs0); });
+  // 注:timer在eval前一刻才真正排(见下方),此处仅建promise占位
   // 干完立刻收尾: 上游把今日状态写进 <key>_status 即视为本轮干完
   // (2027-01-01 QQ+244/网易云+1838 状态已写却挂到被强杀),宽限5秒强制结束,
   // 不等上游自己调 $done。状态在本轮开始后更新才算,旧状态不触发。
+  let evalStart=0;
   if(entry.kind==='checkin'||entry.kind==='manual'){
-    const runStart=Date.now(); let graceArmed=false;
+    let graceArmed=false;
     statusPoll=_setInterval(()=>{ if(finished||graceArmed)return;
       try{ const st=JSON.parse(ctx.storage.get(entry.key+'_status')||'null');
         if(st&&st.t){ const tt=st.t<1e12?st.t*1000:st.t;
-          if(tt>=runStart){ graceArmed=true;
+          if(evalStart&&tt>=evalStart){ graceArmed=true;
             _setTimeout(()=>resolveDone(doneVal||{}),5000); } }
       }catch(e){} },3000);
   }
+  snapOf(entry.key+'_status'); snapOf(entry.key+'_detail'); // eval前快照
+  evalStart=Date.now(); deadlineAt=evalStart+timeoutMs0; // deadline与预算定时器同刻起算
   try{ (0,eval)(code); }catch(e){ finish(); try{_clearTimeout(timer);}catch(_){} throw e; }
   const v=await Promise.race([donePromise,timeoutPromise]);
   try{_clearTimeout(timer);}catch(e){}
   finish();
-  return {done:v,reqBody,respBody};
+  return {done:v,reqBody,respBody,snap:{status:snapInit[entry.key+'_status']||'',detail:snapInit[entry.key+'_detail']||''}};
 }
 
-function widget(ctx){
-  const refreshAfter=new Date(Date.now()+600*1000).toISOString(); // 老板定:每10分钟刷新
-  let reg={}; try{ reg=JSON.parse(ctx.storage.get('checkin_registry')||'{}')||{}; }catch(e){}
-  const lines=[]; let ok=0,bad=0,need=0;
+// 今日分类(审计): 非今日状态不计数归待跑;严格按 s 分类
+// ok=成功 cookie=待重抓 fail=失败 none/无记录/非今日=待跑;CK待重抓标记优先(今日ok除外)
+function collectToday(ctx){
+  const res={ok:[],cookie:[],fail:[],pending:[]};
   for(const k of Object.keys(SWITCHES)){
     if(disabled(ctx,k)) continue;
     let st=null; try{ st=JSON.parse(ctx.storage.get(k+'_status')||'null'); }catch(e){}
     const ck=ckState(ctx,k);
-    if(ck.needRecapture){ need++; lines.push('🔁 '+SWITCHES[k]+' CK失效待重抓'); }
-    else if(st&&(st.msg||st.text)){ const first=String(st.msg||st.text).split('\n')[0].slice(0,40);
-      if(st.s==='ok'||/成功|已签|✅/.test(first)) ok++; else if(st.s==='cookie'||st.s==='fail'||/失败|❌|失效/.test(first)) bad++;
-      lines.push(SWITCHES[k]+' '+first); }
+    let isToday=false;
+    if(st&&st.t){ const tt=st.t<1e12?st.t*1000:st.t; const d=new Date(tt);
+      isToday=(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'))===todayStr(); }
+    const msg=st?String(st.msg||st.text||''):'';
+    const asset=st&&st.asset&&!msg.includes(String(st.asset))?' · '+st.asset:'';
+    const item={key:k,name:SWITCHES[k],msg,asset};
+    if(ck.needRecapture&&!(isToday&&st&&st.s==='ok')) res.cookie.push(item);
+    else if(!isToday||!st) res.pending.push(item);
+    else if(st.s==='ok') res.ok.push(item);
+    else if(st.s==='cookie') res.cookie.push(item);
+    else if(st.s==='none'){ if(ck.captured) res.cookie.push(item); else res.pending.push(item); }
+    else res.fail.push(item);
   }
+  return res;
+}
+function summaryCounts(r){ return '成功 '+r.ok.length+' · 待重抓 '+r.cookie.length+' · 失败 '+r.fail.length+' · 待跑 '+r.pending.length; }
+function nativeSummary(ctx){
+  const r=collectToday(ctx);
+  const lines=[];
+  if(r.cookie.length) lines.push('需重新抓取:'+r.cookie.map(x=>x.name+(x.msg?'('+x.msg+')':'')).join('、'));
+  if(r.fail.length) lines.push('失败:'+r.fail.map(x=>x.name+(x.msg?'('+x.msg+')':'')).join('、'));
+  r.ok.forEach(x=>lines.push(x.name+' '+(x.msg||'签到成功')+x.asset)); // 奖励全文+asset,不截断
+  if(r.pending.length) lines.push('待跑 '+r.pending.length+':'+r.pending.map(x=>x.name).join('、'));
+  if(!lines.length) lines.push('暂无记录,先抓 CK 再等定时签到');
+  try{ ctx.notify({title:'Paperclip 签到汇总',subtitle:summaryCounts(r),body:lines.join('\n'),sound:true,duration:8}); }catch(e){}
+  return r;
+}
+
+function widget(ctx){
+  const refreshAfter=new Date(Date.now()+600*1000).toISOString(); // 老板定:每10分钟刷新
+  const r=collectToday(ctx);
+  const lines=[];
+  r.cookie.forEach(x=>lines.push('🔁 '+x.name+' CK失效待重抓'));
+  r.fail.forEach(x=>lines.push('❌ '+x.name+' '+(x.msg||'失败').split('\n')[0].slice(0,40)));
+  r.ok.forEach(x=>lines.push('✅ '+x.name+' '+(x.msg||'成功').split('\n')[0].slice(0,40)+x.asset));
+  if(r.pending.length) lines.push('⏳ 待跑 '+r.pending.length+':'+r.pending.slice(0,6).map(x=>x.name).join('、')+(r.pending.length>6?'…':''));
   const head={type:'stack',direction:'row',alignItems:'center',gap:8,children:[
     {type:'stack',direction:'row',width:18,height:18,borderRadius:5,backgroundColor:'#34C759',children:[{type:'spacer'}]},
     {type:'text',text:'Paperclip 签到汇总',font:{size:16,weight:'bold'},textColor:'#1C1C1E',maxLines:1},
     {type:'spacer'},
     {type:'stack',direction:'row',alignItems:'center',padding:[5,11,5,11],borderRadius:999,backgroundColor:'#FFFFFF',
-     children:[{type:'text',text:'成功 '+ok+' · 失败 '+bad+' · 待重抓 '+need,font:{size:13,weight:'bold'},textColor:'#1C1C1E',maxLines:1}]}]};
+     children:[{type:'text',text:summaryCounts(r),font:{size:13,weight:'bold'},textColor:'#1C1C1E',maxLines:1}]}]};
   const body=(lines.length?lines.slice(0,8):['还没有签到记录, 先抓 CK 再等定时签到'])
     .map(t=>({type:'text',text:t,font:{size:14,weight:'semibold'},textColor:'#1C1C1E',maxLines:1,minScale:0.8}));
   const card={type:'stack',direction:'column',flex:1,gap:6,alignItems:'start',padding:[12,14,12,14],
@@ -327,6 +422,8 @@ export default async function(ctx){
   if(disabled(ctx,entry.key)) return undefined;
 
   // 汇总定时: 每分钟醒来, 到设定时间后今天只跑一次 (错过自动补)
+  // 审计:汇总标记移到通知后写,通知前被杀不丢单,下分钟自动补发
+  let pendingSummaryMark=false;
   if(entry.kind==='summary'&&ctx.cron){
     const h=parseInt(envOf(ctx,'汇总小时'),10), m=parseInt(envOf(ctx,'汇总分钟'),10);
     const sh=(h>=0&&h<=23)?h:11, sm=(m>=0&&m<=59)?m:30;
@@ -334,7 +431,7 @@ export default async function(ctx){
     if(n.getHours()*60+n.getMinutes()<sh*60+sm) return undefined;
     let last=''; try{ last=ctx.storage.get('paperclip_summary_date')||''; }catch(e){}
     if(last===todayStr()) return undefined;
-    try{ ctx.storage.set('paperclip_summary_date',todayStr()); }catch(e){}
+    pendingSummaryMark=true;
   }
 
   // CK 已抓到且未失效: 抓取直接跳过, 不覆盖不弹通知。
@@ -342,7 +439,15 @@ export default async function(ctx){
   // 每个入口各抓一次, 先抓到的不挡后抓的; 失效标记之后, 旧入口才允许重抓。
   if(entry.kind==='cookie'){
     const st=ckState(ctx,entry.key);
-    const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
+    // force 一次性消费(审计): 重抓_<名>=1 只生效一轮,消费后同值不再强制;
+    // 把变量改回非1再填1才重新武装。force 绕120秒抓取节流。
+    const forceRaw=envOf(ctx,'重抓_'+entry.key).trim()==='1';
+    let force=false;
+    if(forceRaw&&!st.forceConsumed){ force=true; st.forceConsumed=Date.now();
+      if(!st.pendingEntries){ const names=Object.keys(REGISTRY).filter(n=>REGISTRY[n].kind==='cookie'&&REGISTRY[n].key===entry.key);
+        if(names.length>1) st.pendingEntries=names; }
+      setCkState(ctx,entry.key,st); }
+    else if(!forceRaw&&st.forceConsumed){ delete st.forceConsumed; setCkState(ctx,entry.key,st); }
     const entryAt=(st.entries&&st.entries[name])||0;
     if(!force&&entryAt&&(!st.needRecapture||entryAt>(st.at||0))) return undefined;
     // 已有 CK 且未标记失效: 立刻同步收尾跳过, 不联网拉原脚本 (老板规矩: 抓到不再抓)。
@@ -354,9 +459,10 @@ export default async function(ctx){
     // 后面的也全跑起来叠着等网络/等收尾, 最后报超时 (网易云 07:35 成功后 07:36 超时)。
     // 同一入口 120 秒内只放行一次抓取, 其余立刻跳过; 先写尝试时间再跑原脚本。
     const attemptAt=(st.attempts&&st.attempts[name])||0;
-    if(Date.now()-attemptAt<120000) return undefined;
+    const inPending=Array.isArray(st.pendingEntries)&&st.pendingEntries.includes(name);
+    if(!force&&!inPending&&Date.now()-attemptAt<120000) return undefined;
     const attempts=Object.assign({},st.attempts||{}); attempts[name]=Date.now();
-    setCkState(ctx,entry.key,Object.assign({},st,{attempts}));
+    setCkState(ctx,entry.key,Object.assign({},ckState(ctx,entry.key),{attempts}));
   }
 
   // 叠跑锁 + 高频入口节流: QQ定时金币 cron 每分钟、哈啰每5分钟、汇总每分钟醒来,
@@ -364,7 +470,7 @@ export default async function(ctx){
   // 同名入口上一轮未结束 (锁龄<预算+60秒) 直接跳过; 定时金币两次尝试至少隔5分钟;
   // 今日已有成功状态且30分钟内跑过定时金币也跳过。手动入口不受节流、只受锁。
   // 今日已成功不重复跑全量(多时段入口除外); 失败30分钟内不重试, 防叠跑刷屏
-  if(entry.kind==='checkin'&&ctx.cron&&!['netease','hellobike','lhtj_app','qqmusic'].includes(entry.key)){
+  if(entry.kind==='checkin'&&ctx.cron&&!['netease','qqmusic'].includes(entry.key)){ // 哈啰/龙湖App同类:今日ok跳过,失败30分钟退避
     try{ const st0=JSON.parse(ctx.storage.get(entry.key+'_status')||'null');
       if(st0&&st0.t){ const tt=st0.t<1e12?st0.t*1000:st0.t; const d0=new Date(tt);
         const sameDay=(d0.getFullYear()+'-'+String(d0.getMonth()+1).padStart(2,'0')+'-'+String(d0.getDate()).padStart(2,'0'))===todayStr();
@@ -378,7 +484,7 @@ export default async function(ctx){
     let prevLock=0,lastAtt=0;
     try{ prevLock=Number(ctx.storage.get(lockKey)||0); lastAtt=Number(ctx.storage.get(attKey)||0); }catch(e){}
     const nowMs=Date.now();
-    if(prevLock&&nowMs-prevLock<budgetMs(entry,name)+30000&&nowMs>=prevLock) return undefined;
+    if(prevLock&&nowMs-prevLock<budgetMs(entry,name)+60000&&nowMs>=prevLock) return undefined; // 锁龄=预算+60
     if(name==='QQ 音乐定时金币'&&entry.kind==='checkin'){
       if(lastAtt&&nowMs-lastAtt<300000) return undefined;
     }
@@ -388,6 +494,15 @@ export default async function(ctx){
   const clearLock=()=>{ if(lockTs){ try{
     if(Number(ctx.storage.get(lockKey)||0)===lockTs) ctx.storage.set(lockKey,'0'); }catch(e){} } };
 
+  // 汇总走运行器自算(今日过滤/严格分类/待跑数/奖励全文),不再 eval 上游汇总计数旧状态
+  if(entry.kind==='summary'||entry.kind==='summary_manual'){
+    try{
+      if(entry.kind==='summary'&&ctx.cron&&!mergeOn(ctx)){ /* merge关:不弹汇总 */ }
+      else nativeSummary(ctx);
+      if(pendingSummaryMark) try{ ctx.storage.set('paperclip_summary_date',todayStr()); }catch(e){} // 通知后才写标记
+    } finally { clearLock(); }
+    return undefined;
+  }
   let notifyText='';
   const hooks={onNotify:t=>{ notifyText+='\n'+t; }};
   let result;
@@ -395,7 +510,11 @@ export default async function(ctx){
   catch(e){
     clearLock();
     console.log('[paperclip] '+name+' 异常 '+((e&&e.message)||e));
-    if(entry.kind!=='cookie'){ try{ ctx.notify({title:name,body:'执行异常: '+String((e&&e.message)||e).slice(0,160),sound:true,duration:8}); }catch(_){} }
+    if(entry.kind!=='cookie'){ // 异常通知节流:定时同入口每天最多1次(哈啰/龙湖App等高频入口防刷),手动照常
+      let show=true;
+      if(ctx.cron){ const nk='paperclip_notify_exc_'+entry.key+'_'+todayStr();
+        try{ if(ctx.storage.get(nk)) show=false; else ctx.storage.set(nk,'1'); }catch(_){} }
+      if(show) try{ ctx.notify({title:name,body:'执行异常: '+String((e&&e.message)||e).slice(0,160),sound:true,duration:8}); }catch(_){} }
     return undefined;
   }
 
@@ -404,7 +523,15 @@ export default async function(ctx){
     if(entry.kind==='checkin'||entry.kind==='manual'){
       try{ const old=JSON.parse(ctx.storage.get(entry.key+'_status')||'null');
         const oldToday=old&&old.t&&new Date(old.t<1e12?old.t*1000:old.t).toDateString()===new Date().toDateString();
-        if(!oldToday) ctx.storage.set(entry.key+'_status',JSON.stringify({s:'fail',msg:'内部预算超时,未完成 runner '+RUNNER_VER,t:Date.now()}));
+        if(!oldToday){
+          // 超时回滚: eval前快照是今日ok而现状态被降级,恢复快照 status/detail
+          let snapOk=false; try{ const so=JSON.parse(result.snap&&result.snap.status||'null');
+            snapOk=so&&so.s==='ok'&&so.t&&new Date(so.t<1e12?so.t*1000:so.t).toDateString()===new Date().toDateString(); }catch(_){}
+          if(snapOk){ ctx.storage.set(entry.key+'_status',result.snap.status);
+            if(result.snap.detail) ctx.storage.set(entry.key+'_detail',result.snap.detail);
+            console.log('[paperclip] '+name+' 预算超时回滚今日ok快照'); }
+          else ctx.storage.set(entry.key+'_status',JSON.stringify({s:'fail',msg:'内部预算超时,未完成 runner '+RUNNER_VER,t:Date.now()}));
+        }
         else console.log('[paperclip] '+name+' 预算超时但保留今日已写状态'); }catch(e){}
     }
     if(entry.kind==='cookie'){ clearLock(); return undefined; }
@@ -418,13 +545,25 @@ export default async function(ctx){
       : entry.key==='mihoyo' ? /全部就绪/.test(notifyText)
       : CK_OK_RE.test(notifyText)&&!/稍后自动补全/.test(notifyText);
     const failText=/失败|❌|🚫/.test(notifyText);
-    const force=envOf(ctx,'重抓_'+entry.key).trim()==='1';
+    const force=!!st.forceConsumed;
     // 待重抓/强制重抓时入口跑完且无失败文案也算抓到: token 没变时原脚本静默不发成功通知,
     // 不这样清标记的话待重抓永远清不掉 (两段式除外, 必须等齐全文案)
     if(okText||(!twoStage&&(st.needRecapture||force)&&!failText)){
       const entries=Object.assign({},st.entries||{});
       entries[name]=Date.now();
-      setCkState(ctx,entry.key,{captured:Date.now(),entries,attempts:st.attempts||{}});
+      // 多入口 pendingEntries 全抓完才清待重抓标记(审计),没抓完的入口继续放行
+      let pending=Array.isArray(st.pendingEntries)?st.pendingEntries.filter(n=>n!==name):null;
+      if(!pending&&(st.needRecapture||force)){
+        const names=Object.keys(REGISTRY).filter(n=>REGISTRY[n].kind==='cookie'&&REGISTRY[n].key===entry.key);
+        if(names.length>1) pending=names.filter(n=>n!==name&&!(entries[n]>(st.at||0)));
+      }
+      if(pending&&pending.length){
+        setCkState(ctx,entry.key,Object.assign({},st,{entries,pendingEntries:pending,needRecapture:true}));
+      }else{
+        const next={captured:Date.now(),entries,attempts:st.attempts||{}};
+        if(st.forceConsumed) next.forceConsumed=st.forceConsumed;
+        setCkState(ctx,entry.key,next);
+      }
     }
     // 抓取脚本可能改写请求/响应, 原样透传
     const v=result.done||{};
@@ -455,13 +594,20 @@ export default async function(ctx){
       if(d) detailText=String(d.text||d.msg||''); }catch(e){}
     const statusText=sObj?String(sObj.msg||sObj.text||''):'';
     const st=ckState(ctx,entry.key);
+    if(sObj&&sObj.s==='ok'){ // s=ok 清待重抓,不判失效(文案带失效字样也不算)
+      if(st.needRecapture){ const next=Object.assign({},st); delete next.needRecapture; delete next.pendingEntries; delete next.at;
+        setCkState(ctx,entry.key,next); }
+      clearLock(); return undefined;
+    }
     const hadCk=!!st.captured||(sObj&&sObj.s==='cookie');
-    const bad=hadCk&&!(sObj&&sObj.s==='none')&&(
+    const bad=(sObj&&sObj.s==='none'&&!!st.captured)||(hadCk&&!(sObj&&sObj.s==='none')&&(
       (sObj&&sObj.s==='cookie')||
-      CK_BAD_RE.test(stripGuards(notifyText+'\n'+statusText+'\n'+detailText)));
+      CK_BAD_RE.test(stripGuards(notifyText+'\n'+statusText+'\n'+detailText))));
     if(bad&&!st.needRecapture){
-      setCkState(ctx,entry.key,{captured:st.captured||0,entries:st.entries||{},
-        attempts:st.attempts||{},needRecapture:true,at:Date.now()});
+      const names=Object.keys(REGISTRY).filter(n=>REGISTRY[n].kind==='cookie'&&REGISTRY[n].key===entry.key);
+      setCkState(ctx,entry.key,Object.assign({},st,{captured:st.captured||0,entries:st.entries||{},
+        attempts:st.attempts||{},needRecapture:true,at:Date.now(),
+        pendingEntries:names.length>1?names:undefined}));
       const ckNk='paperclip_notify_ckbad_'+entry.key+'_'+todayStr();
       let ckNotified=false; try{ ckNotified=!!ctx.storage.get(ckNk); if(!ckNotified)ctx.storage.set(ckNk,'1'); }catch(e){}
       if(!ckNotified) try{ ctx.notify({title:(SWITCHES[entry.key]||name)+' CK 已失效',

@@ -25,33 +25,33 @@ scriptings:
   - http_request:
       name: "WeTalk抓CK"
       match: "^https://api\\.wetalkapp\\.com/app/[^?]+(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101b"
       body_required: true
       timeout: 10
-      update_interval: 3600
+      update_interval: 600
   - http_response:
       name: "WeTalk存邀请码"
       match: "^https://api\\.wetalkapp\\.com/app/(getInviteCode|getProfile|queryBalanceAndBonus)(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101b"
       body_required: true
       timeout: 10
-      update_interval: 3600
+      update_interval: 600
   - schedule:
       name: "WeTalk签到与5次视频"
       cron: "6,16,27,37,48,57 * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101b"
       timeout: 600
-      update_interval: 3600
+      update_interval: 600
   - generic:
       name: "WeTalk签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-egern.js?v=20270101b"
       timeout: 600
-      update_interval: 3600
+      update_interval: 600
   - generic:
       name: "WeTalk今日奖励"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-widget.js?v=20270101a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/wetalk-widget.js?v=20270101b"
       timeout: 20
-      update_interval: 3600
+      update_interval: 600
 
 widgets:
   - name: "WeTalk今日奖励"
