@@ -7,6 +7,10 @@
 // 跑一次：cron每5分钟触发、脚本不跳轮（旧版25分钟成功节流+失败退避已拆，实测把
 // 轮次拖成约30分钟一次）；不可领静默跳过，只节流重复异常通知，金币到账照记小组件
 // 并弹通知。所有网络与抓CK读体都有硬时限，不无限挂起。
+// 红包雨移植自 MaYIHEI/paperclip qqmusic.js（2026-12-11.r2）：时段 0/8/12/16/20/22 点、
+// 每时段 :05 后只跑一次（时段落盘防重复，合集版已硬关不重复跑），先查 Raining 的
+// restChance，不可领/查不到静默跳过，可领才 IncrChance+DrawPrizes（最多6次），
+// 成功才通知并计金币，领取失败每天最多通知一次。手动运行随时可查一次红包雨。
 let CTX = null;
 let REQ = { url: '', headers: {}, body: '' };
 function prefsGet(key) { try { return CTX.storage.get(key); } catch (e) { return null; } }
@@ -57,6 +61,9 @@ const LOCK = 'qqmusic_qx_lock';
 const QK = 'qqmusic_qx_data';
 const QLOG = 'qqmusic_qx_logs';
 const QTHROTTLE = 'qqmusic_qx_throttle';
+const QRAIN = 'qqmusic_qx_rain';
+const RAIN_KEY = '1joIuy';
+const RAIN_HOURS = [0, 8, 12, 16, 20, 22];
 // 锁 120 秒与模块 timeout 120 对齐：正常收尾在 finally 删锁，被系统杀掉时锁也不会
 // 早于模块超时过期而放进并发轮次；cron 间隔 5 分钟，下一轮时残锁必已过期。
 const LOCK_MS = 120000;
@@ -404,6 +411,111 @@ async function lottery(data, stats) {
     qlog('抽奖', '剩余 0 次，本轮抽取 ' + stats.draws + ' 次');
 }
 
+// 红包雨（上游 MaYIHEI/paperclip 同接口同参数）：cron 只在时段小时 :05 后跑、
+// 每时段落盘标记只跑一次；手动运行随时查一次（时段内 :05 后也标记，防 cron 重复）。
+function rainSlotFor(now, isCron) {
+    const hour = now.getHours();
+    if (RAIN_HOURS.includes(hour)) return now.getMinutes() >= 5 ? String(hour) : (isCron ? '' : 'manual');
+    return isCron ? '' : 'manual';
+}
+
+function rainSucceeded(res) {
+    const req = res && res.req_0;
+    if (!res || res.code !== 0 || !req || req.code !== 0) return false;
+    const data = req.data;
+    if (!data || typeof data !== 'object') return true;
+    for (const key of ['retCode', 'RetCode', 'ret', 'Ret', 'code']) {
+        if (Object.prototype.hasOwnProperty.call(data, key) && Number(data[key]) !== 0) return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'Code')) return [0, 10000].includes(Number(data.Code));
+    return true;
+}
+
+function rainRestChance(data) {
+    if (!data || typeof data !== 'object') return 0;
+    let config = data.BaseConfig;
+    if (typeof config === 'string') {
+        try { config = JSON.parse(config); } catch (_) { return 0; }
+    }
+    const session = config && config.session;
+    const segments = session && Array.isArray(session.timeSegment) ? session.timeSegment : [];
+    const now = Math.floor(Date.now() / 1000);
+    const active = segments.find(item => item && Number(item.status) === 2)
+        || segments.find(item => {
+            const range = item && item.timeRangeTs;
+            return Array.isArray(range) && Number(range[0]) <= now && now <= Number(range[1]);
+        });
+    return active ? Math.max(0, Math.floor(Number(active.restChance) || 0)) : 0;
+}
+
+function rainFindValue(root, keys, depth) {
+    if (!root || typeof root !== 'object' || (depth || 0) > 20) return undefined;
+    for (const [key, value] of Object.entries(root)) {
+        if (keys.includes(key)) return value;
+        const found = rainFindValue(value, keys, (depth || 0) + 1);
+        if (found !== undefined) return found;
+    }
+    return undefined;
+}
+
+// 领取失败每天最多进一次通知（手动运行照常报），防每个时段重复刷屏。
+function rainFail(stats, msg, isCron) {
+    qlog('红包雨', '领取失败：' + msg);
+    const th = read(QTHROTTLE, {}) || {};
+    if (!isCron || th.rainFailDay !== day) {
+        stats.issues.push('红包雨：' + msg);
+        try { write(QTHROTTLE, Object.assign({}, th, { rainFailDay: day })); } catch (_) {}
+    } else qlog('跳过', '红包雨失败通知今日已发，本次静默');
+}
+
+async function redPacketRain(data, stats, isCron) {
+    const slot = rainSlotFor(new Date(), isCron);
+    if (!slot) return;
+    const saved = read(QRAIN, null);
+    const state = saved && saved.day === day && String(saved.uin) === String(data.uin)
+        ? { day: day, uin: data.uin, slots: Array.isArray(saved.slots) ? saved.slots.map(String) : [] }
+        : { day: day, uin: data.uin, slots: [] };
+    if (slot !== 'manual' && state.slots.includes(slot)) { qlog('跳过', '红包雨 ' + slot + ' 点时段本日已跑'); return; }
+    // 预算不够就不标记时段，留到同小时下一轮（每5分钟）再查，不丢时段也不硬挤。
+    if (remaining() < 8000) { qlog('红包雨', '本轮预算不足，未标记时段，下轮再查'); stats.rainDeferred = true; return; }
+    if (slot !== 'manual') {
+        state.slots.push(slot);
+        if (write(QRAIN, state) === false) { rainFail(stats, '时段记录保存失败，本时段未领取', isCron); return; }
+    }
+    stats.rainChecked = true;
+    const opts = { ct: 1, cv: 200605, mesh: 'DevopsCoinCenter3' };
+    const rainReq = (method, param) => ({ module: 'music.actCenter.RedPacketRainSvr', method: method, param: param });
+    let stateRes;
+    try { stateRes = await appPost(data, 'Raining', rainReq('Raining', { RainKey: RAIN_KEY }), opts); }
+    catch (e) { qlog('红包雨', '状态查询失败，本时段静默跳过：' + errText(e)); return; }
+    if (!rainSucceeded(stateRes)) { qlog('红包雨', '当前不可领（状态接口未成功），静默跳过'); return; }
+    const rest = rainRestChance(stateRes.req_0 && stateRes.req_0.data);
+    if (rest <= 0) { qlog('红包雨', '当前无可领次数，静默跳过'); return; }
+    let completed = 0, coins = 0, failMsg = '';
+    for (let i = 0; i < Math.min(rest, 6); i++) {
+        if (remaining() < 6000) { qlog('红包雨', '预算不足，剩余次数本时段不再领取'); break; }
+        try {
+            const chanceRes = await appPost(data, 'IncrChance', rainReq('IncrChance', { RainKey: RAIN_KEY, IncrType: 2 }), opts);
+            if (!rainSucceeded(chanceRes)) { failMsg = '增加次数未成功'; break; }
+            await new Promise(resolve => setTimeout(resolve, 800));
+            const drawRes = await appPost(data, 'DrawPrizes', rainReq('DrawPrizes', { RainKey: RAIN_KEY, HitNum: 10, HitStreakNum: 0 }), opts);
+            if (!rainSucceeded(drawRes)) { failMsg = '抽奖未成功'; break; }
+            completed++;
+            const value = number(rainFindValue(drawRes.req_0 && drawRes.req_0.data, ['awardValue', 'RewardGold', 'rewardGold', 'coinNum', 'coin']));
+            if (value > 0) coins += value;
+        } catch (e) { failMsg = errText(e); break; }
+    }
+    if (completed) {
+        stats.rain += completed;
+        stats.rainCoins += coins;
+        stats.coins += coins;
+        stats.gifts.push('红包雨' + completed + '次');
+        qlog('红包雨', '领取 ' + completed + ' 次' + (coins ? '，+' + coins + ' 金币' : ''));
+    }
+    if (failMsg && !completed) rainFail(stats, failMsg, isCron);
+    else if (failMsg) qlog('红包雨', '已领 ' + completed + ' 次，后续失败：' + failMsg);
+}
+
 function excludedTask(task) {
     const text = (task.Name || "") + " " + (task.TaskActTypID || "");
     return /红包雨|集卡|RedPacket/i.test(text);
@@ -635,13 +747,16 @@ function summarize(stats, isCron) {
     if (stats.reconciled) parts.push('另 ' + stats.reconciled + ' 项已完成，未计金额');
     if (stats.unknown.size) parts.push('发奖待核实 ' + stats.unknown.size + ' 项');
     if (stats.draws) parts.push('抽奖 ' + stats.draws + ' 次 ' + stats.gifts.slice(0,4).join('、'));
+    if (stats.rain) parts.push('红包雨 ' + stats.rain + ' 次' + (stats.rainCoins ? '，+' + stats.rainCoins + ' 金币' : ''));
+    else if (!isCron && stats.rainChecked) parts.push('红包雨：当前无可领次数');
+    else if (!isCron && stats.rainDeferred) parts.push('红包雨：本轮预算不足，未查');
     parts.push(...stats.daily);
     if (stats.later) parts.push(stats.later);
     if (stats.issues.length) parts.push('异常 ' + stats.issues.length + ' 项：' + stats.issues.slice(0,3).join('；'));
     qlog('汇总',parts.join(' ｜ ')); qqSaveDaily(stats);
     // 金币到账/抽奖/签到结果/手动运行：照常弹。纯异常/待核实/留待下轮这类
     // 每5分钟会重复的，同签名30分钟只弹一次防刷屏（小组件上面已照记）。
-    const arrival = stats.paid.size || stats.draws || stats.daily.some(x=>/签到成功|今日已签到/.test(x)); // 去掉stats.first:签到失败时first恒真,每5分钟刷屏;失败走下方异常节流
+    const arrival = stats.paid.size || stats.draws || stats.rain || stats.daily.some(x=>/签到成功|今日已签到/.test(x)); // 去掉stats.first:签到失败时first恒真,每5分钟刷屏;失败走下方异常节流
     const noisy = stats.issues.length || stats.unknown.size || stats.reconciled || stats.later;
     if (arrival || !isCron) {
         notify3('QQ音乐 · ' + VERSION, parts[0], parts.slice(1).join('\n'));
@@ -671,7 +786,8 @@ function updateThrottle(stats, data, prev) {
             ckUpdatedAt: Number(data.updated_at) || 0,
             noCkNotifyAt: Number(cur.noCkNotifyAt || (prev && prev.noCkNotifyAt)) || 0,
             notifySig: cur.notifySig || '',
-            notifyAt: Number(cur.notifyAt) || 0
+            notifyAt: Number(cur.notifyAt) || 0,
+            rainFailDay: cur.rainFailDay || ''
         });
     } catch (_) {}
 }
@@ -693,7 +809,7 @@ async function run(isCron) {
     if (since >= 0 && since < LOCK_MS) { qlog('跳过','上一轮还在运行'); return; }
     lease = String(started);
     if (prefsSet(lease,LOCK) === false) throw problem('无法保存运行锁');
-    const stats = {first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,later:''};
+    const stats = {first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false};
     try {
         qlog('运行','v' + VERSION + ' · 只领取可领任务 · 间隔 2 秒');
         await pause('本轮启动');
@@ -719,6 +835,10 @@ async function run(isCron) {
                 }
             }
         }
+        // 红包雨时段有限，先于任务列表跑（签到/续期之后，CK 已确认可用）；
+        // 非时段 cron 直接返回、零额外请求。任务列表被挤到下轮不丢，红包雨丢时段才可惜。
+        try { await redPacketRain(data,stats,isCron); }
+        catch (e) { problemAt(stats,'红包雨',e); }
         try { await completeAllTasks(data,stats); }
         catch (e) { problemAt(stats,'任务列表',e); }
         if (!today(data.lottery_daily)) {
