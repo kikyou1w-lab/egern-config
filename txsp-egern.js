@@ -1,5 +1,7 @@
 // 腾讯视频 V力值签到（Egern 版，自己写的接口调用；接口参数参考 MaYIHEI/paperclip 的 tenvideo，MIT 许可证）
-// 用法：装模块、开解密信任证书，打开腾讯视频进会员页一次抓 CK（或微信小程序/Safari 登录 v.qq.com）；
+// 用法：装模块、开解密信任证书，用微信「腾讯视频」小程序或 Safari 登录 v.qq.com 进会员页一次抓 CK
+// （上游 Paperclip tenvideo 同款抓法：只认 pbaccess 整段 Cookie，App 里抓的可能不被刷新接口认）；
+// 抓到后立刻试签验证，验证通过才报 CK 获取成功（2027-01-01：旧版没验证就报成功，09:30 报成功 09:56 刷新仍返回空）。
 // 每天 8:25 自动签到领 V力值。顺序（老板定）：先用已存 CK 签到，成功/已签不刷新；
 // 鉴权失败才用 refresh_token 刷新 vusession 后重试一次，刷新也失败才提示重抓，降低风控。
 const NAME="腾讯视频",DEF_H=8,DEF_M=25;
@@ -28,9 +30,17 @@ function cronDue(){const st=signTime(),n=new Date();
 function load(){try{const o=CTX.storage.getJSON(STATE_KEY);return o&&typeof o==="object"?o:{};}catch(e){return {};}}
 function notify(t,b){try{CTX.notify({title:NAME+" "+t,body:b||"",sound:true,duration:8});}catch(e){}}
 let IS_CRON=false;
-// 失败/重抓提示每天最多弹1次(2027-01-01: 一早上刷3次);手动照常弹。
+// 失败提示节流真正生效(2027-01-01): 同一失败签名30分钟内只弹1次(手动/cron/抓取验证都算,
+// 旧版手动绕过节流,09:56手动跑又弹了一条);cron 另加每天最多1次。成功后清节流记录。
 // 鉴权失败后 cron 退避6小时再试, 不再30分钟一轮反复刷失效CK。
-function notifyFail(t,b){if(IS_CRON){try{if(CTX.storage.get(NOTIFY_KEY)===today())return;CTX.storage.set(NOTIFY_KEY,today());}catch(e){}}notify(t,b);}
+function notifyFail(t,b,sigOverride){const sig=sigOverride||(t+"|"+String(b||"").slice(0,60)),now=Date.now();let rec=null;
+  try{rec=CTX.storage.getJSON(NOTIFY_KEY);}catch(e){}
+  if(rec&&rec.sig===sig&&now-(rec.ts||0)<30*60*1000)return;
+  if(IS_CRON&&rec&&rec.date===today())return;
+  try{CTX.storage.setJSON(NOTIFY_KEY,{sig:sig,ts:now,date:today()});}catch(e){}
+  notify(t,b);}
+function clearFailState(){try{CTX.storage.setJSON(NOTIFY_KEY,{});}catch(e){}
+  try{CTX.storage.setJSON(ATTEMPT_KEY,{ts:0,date:today()});}catch(e){}}
 function authBackoff(){try{CTX.storage.setJSON(ATTEMPT_KEY,{ts:Date.now()+5.5*3600*1000,date:today()});}catch(e){}}
 function baseHeaders(cookie){return{"Accept":"application/json, text/plain, */*",
   "Accept-Language":"zh-CN,zh;q=0.9","Cookie":cookie,
@@ -53,28 +63,45 @@ const FIELDS=["vqq_access_token","vqq_openid","vqq_appid","main_login","vdevice_
   "vqq_vuserid","v_vuserid","vqq_vusession","v_vusession","vqq_refresh_token","v_t_refresh_token",
   "_qimei_uuid42","_qimei_fingerprint","_qimei_q36","_qimei_h38"];
 function hasCore(ck){return !!(ck&&(ck.vqq_refresh_token||ck.v_t_refresh_token)&&(ck.vqq_vuserid||ck.v_vuserid));}
-function capture(req){
-  const st=load();st.cookies=st.cookies||{};
-  const had=hasCore(st.cookies);
-  const fromPb=/^https:\/\/pbaccess\.video\.qq\.com\//.test(String((req&&req.url)||""));
-  // 已有完整 CK 且未标记失效: 不再抓、不覆盖（老板定）；旧版子集 CK 允许从 pbaccess 补全一次
-  if(had&&!st.needRecapture&&st.full)return;
-  if(had&&!st.needRecapture&&!fromPb)return;
+function hasFull(ck){return hasCore(ck)&&!!(ck.vqq_vusession||ck.v_vusession);}
+function tokenId(ck){const t=String(ck.vqq_refresh_token||ck.v_t_refresh_token||"");
+  let h=0;for(let i=0;i<t.length;i++)h=((h<<5)-h+t.charCodeAt(i))|0;return t.length+":"+h;}
+const REGRAB="请用微信「腾讯视频」小程序或 Safari 登录 v.qq.com 进会员页一次重抓 CK（App 里抓的可能不被刷新接口认）";
+// 抓取(2027-01-01 重写): 只认 pbaccess 单条请求的整段 Cookie(上游同款),不再四域名合并覆盖——
+// 旧版 vip/access/v.qq.com 的请求会把旧值盖回、或新旧字段拼成一套,报了成功刷新却返回空。
+// 字段必须同条齐全: refresh_token+vuserid+vusession,缺一不存不报成功。
+// 存下后立刻试签验证,验证通过才报 CK 获取成功;同一坏 CK 30分钟内不重复验证不重复弹。
+async function capture(req){
+  if(!/^https:\/\/pbaccess\.video\.qq\.com\//.test(String((req&&req.url)||"")))return;
   const m=parseCk(hdr(req&&req.headers,"cookie"));
   if(!Object.keys(m).length)return;
-  let dirty=false;
-  // 原合集 tenvideo 存整段 Cookie，旧版只存字段子集可能是刷新返回 {} 的原因之一，现整段合并
-  Object.keys(m).forEach(k=>{if(m[k]&&st.cookies[k]!==m[k]){st.cookies[k]=m[k];dirty=true;}});
-  if(fromPb&&hasCore(st.cookies)&&!st.full){st.full=true;dirty=true;}
-  if(dirty){st.updatedAt=Date.now();
-    const wasNeed=!!st.needRecapture;
-    if(hasCore(st.cookies)&&(wasNeed||fromPb))st.needRecapture=false;
-    CTX.storage.setJSON(STATE_KEY,st);
-    if(hasCore(st.cookies)&&(!had||wasNeed)){
-      // 并行请求会同时读到待重抓状态连弹两次: 10 分钟内只通知一次
-      let last=0;try{last=Number(CTX.storage.get("txsp_ck_notify_ts")||0);}catch(e){}
-      if(Date.now()-last>10*60*1000){try{CTX.storage.set("txsp_ck_notify_ts",String(Date.now()));}catch(e){}
-        notify("CK 获取成功","登录凭证已自动保存，每日自动签到领 V力值");}}}
+  const st=load(),old=st.cookies||{};
+  if(st.verified&&hasFull(old)&&!st.needRecapture)return; // 已验证可用:抓一次就够,不再抓不覆盖(老板定)
+  if(!hasFull(m)){
+    if(st.needRecapture||!hasFull(old)){
+      let last=0;try{last=Number(CTX.storage.get("txsp_cap_hint_ts")||0);}catch(e){}
+      if(Date.now()-last>10*60*1000){try{CTX.storage.set("txsp_cap_hint_ts",String(Date.now()));}catch(e){}
+        const miss=[];if(!(m.vqq_refresh_token||m.v_t_refresh_token))miss.push("refresh_token");
+        if(!(m.vqq_vuserid||m.v_vuserid))miss.push("vuserid");
+        if(!(m.vqq_vusession||m.v_vusession))miss.push("vusession");
+        notify("抓到请求但凭证不全","缺 "+miss.join("/")+"\n"+REGRAB);}}
+    return;}
+  const tid=tokenId(m);
+  if(st.lastVerifyFail&&st.lastVerifyFail.tid===tid&&Date.now()-st.lastVerifyFail.ts<30*60*1000)return;
+  st.cookies=m;st.full=true;st.verified=false;st.needRecapture=true;st.updatedAt=Date.now();
+  CTX.storage.setJSON(STATE_KEY,st);
+  const r=await runInternal();
+  const st2=load();
+  if(r.ok){
+    st2.verified=true;st2.needRecapture=false;delete st2.lastVerifyFail;
+    CTX.storage.setJSON(STATE_KEY,st2);clearFailState();
+    notify("CK 获取成功","登录凭证已验证可用，"+r.body);
+  }else{
+    st2.verified=false;st2.needRecapture=true;
+    st2.lastVerifyFail={tid:tid,ts:Date.now()};
+    CTX.storage.setJSON(STATE_KEY,st2);authBackoff();
+    notifyFail("CK 验证未通过","抓到的凭证试签没通过，不算抓成功\n"+REGRAB+"\n"+(r.diagText||r.body||""),"auth:"+tid);
+  }
 }
 function markRecapture(st){try{st.needRecapture=true;CTX.storage.setJSON(STATE_KEY,st);}catch(e){}}
 function diag(rf,ck){
@@ -113,10 +140,10 @@ async function refresh(st,ck){
   st.cookies=ck;st.updatedAt=Date.now();CTX.storage.setJSON(STATE_KEY,st);
   return rf;
 }
-async function run(){
+async function runInternal(){
   const st=load(),ck=st.cookies||{};
   if(!Object.keys(ck).length){
-    notifyFail("未获取到 CK","请打开腾讯视频 → 会员页一次，自动获取登录凭证");return;}
+    return{ok:false,verdict:"nock",title:"未获取到 CK",body:REGRAB};}
   // 1) 先用已存 CK 签到，成功/已签不刷新（老板定，降低风控）
   let res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
   let j=res.json||{},verdict=judge(j);
@@ -124,26 +151,44 @@ async function run(){
   if(verdict==="auth"){
     const rf=await refresh(st,ck);
     if(!rf){
-      markRecapture(st);authBackoff();notifyFail("CK 不完整","缺刷新凭证（旧版抓的 CK 不够）\n请打开腾讯视频 → 会员页一次重新抓 CK，再点手动版验证\n"+diag(null,ck));return;}
+      markRecapture(st);authBackoff();
+      return{ok:false,verdict:"auth",title:"CK 不完整",diagText:diag(null,ck),
+        body:"缺刷新凭证（旧版抓的 CK 不够）\n"+REGRAB+"\n"+diag(null,ck)};}
     if(!(rf.json&&((rf.json.data||rf.json).vusession))){
-      markRecapture(st);authBackoff();notifyFail("刷新登录态失败","自动刷新也失败，请打开腾讯视频会员页一次重新抓 CK，必要时手动签到\n"+diag(rf,ck)+"\n返回："+JSON.stringify(rf.json||{}).slice(0,160));return;}
+      markRecapture(st);authBackoff();
+      return{ok:false,verdict:"auth",title:"刷新登录态失败",diagText:diag(rf,ck),
+        body:"自动刷新也失败，"+REGRAB+"\n"+diag(rf,ck)+"\n返回："+JSON.stringify(rf.json||{}).slice(0,160)};}
     res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
     j=res.json||{};verdict=judge(j);
   }
-  const s=JSON.stringify(j);
+  const str=JSON.stringify(j);
   if(verdict==="ok"){
     const gain="V力值 +"+j.check_in_score;
-    notify("签到成功",gain);saveDaily(gain,"签到成功","");
-  }else if(verdict==="done"){
-    notify("今日已签到","今日已签到");saveDaily("今日已签到","已签到","");
-  }else if(verdict==="auth"){
-    markRecapture(st);authBackoff();notifyFail("CK 已失效","自动刷新后仍鉴权失败，请打开腾讯视频会员页一次重新抓 CK\n"+diag(res,ck)+"\n返回："+s.slice(0,160));
-  }else{
-    notifyFail("签到失败","可能需滑块验证\n请打开腾讯视频会员页一次，必要时手动签到\n"+diag(res,ck)+"\n返回："+s.slice(0,160));
+    saveDaily(gain,"签到成功","");
+    return{ok:true,verdict:verdict,title:"签到成功",body:gain};
   }
+  if(verdict==="done"){
+    saveDaily("今日已签到","已签到","");
+    return{ok:true,verdict:verdict,title:"今日已签到",body:"今日已签到"};
+  }
+  if(verdict==="auth"){
+    markRecapture(st);authBackoff();
+    return{ok:false,verdict:verdict,title:"CK 已失效",diagText:diag(res,ck),
+      body:"自动刷新后仍鉴权失败，"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)};
+  }
+  return{ok:false,verdict:verdict,title:"签到失败",diagText:diag(res,ck),
+    body:"可能需滑块验证\n"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)};
+}
+async function run(){
+  const r=await runInternal();
+  if(r.ok){
+    const st=load();st.verified=true;st.needRecapture=false;delete st.lastVerifyFail;
+    CTX.storage.setJSON(STATE_KEY,st);clearFailState();
+    notify(r.title,r.body);
+  }else notifyFail(r.title,r.body,r.verdict==="auth"?"auth:"+tokenId((load().cookies)||{}):null);
 }
 export default async function(ctx){CTX=ctx;IS_CRON=!!ctx.cron;
-  if(ctx.request){try{capture(ctx.request);}catch(e){console.log("[腾讯视频] 抓CK异常 "+e);}return undefined;}
+  if(ctx.request){try{await capture(ctx.request);}catch(e){console.log("[腾讯视频] 抓CK异常 "+e);}return undefined;}
   if(ctx.cron&&!cronDue())return undefined;
   try{await run();}catch(e){notify("执行异常",String((e&&e.message)||e));}
   return undefined;}

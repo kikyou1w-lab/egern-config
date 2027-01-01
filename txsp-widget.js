@@ -38,7 +38,7 @@ export default async function (ctx) {
     const needRe = !!(ck && typeof ck === 'object' && ck.needRecapture);
     body = pastSign
       ? [big('今日未签', needRe ? 'CK失效待重抓' : '已过 ' + signTime + ' 未签到', '#FF3B30'),
-         line(needRe ? '打开腾讯视频会员页一次重新抓CK' : '等自动补跑或点手动版'),
+         line(needRe ? '微信小程序或Safari登录v.qq.com重抓CK' : '等自动补跑或点手动版'),
          line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-'))]
       : [big('今日未签', '等 ' + signTime, '#FF9500'),
          line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
