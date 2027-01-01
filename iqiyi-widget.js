@@ -9,7 +9,7 @@ export default async function (ctx) {
   const hasCK = !!(ck && (typeof ck === 'string' ? ck.length > 2 : Object.keys(ck).length));
   const t = new Date(); const z = n => String(n).padStart(2, '0');
   const today = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}`;
-  const isToday = d && d.date === today;
+  const isToday = d && d.date === today && d.ver >= 2; // ver<2 旧版+0记录不算已签，等新版补跑
   const envH = parseInt(ctx.env && ctx.env['签到小时'], 10);
   const envM = parseInt(ctx.env && ctx.env['签到分钟'], 10);
   const signTime = (envH >= 0 && envH <= 23 && envM >= 0 && envM <= 59)
@@ -25,14 +25,14 @@ export default async function (ctx) {
     { type: 'text', text: label, font: { size: 12, weight: 'semibold' }, textColor: '#8E8E93', maxLines: 1 },
     { type: 'text', text: value, font: { size: 26, weight: 'bold' }, textColor: color || '#1C1C1E', maxLines: 2, minScale: 0.7 },
   ] });
-  const line = text => ({ type: 'text', text, font: { size: 14, weight: 'semibold' },
-    textColor: '#1C1C1E', maxLines: 1, minScale: 0.8 });
+  const line = (text, maxLines) => ({ type: 'text', text, font: { size: 14, weight: 'semibold' },
+    textColor: '#1C1C1E', maxLines: maxLines || 1, minScale: 0.8 });
   let body;
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('签到时间 ' + signTime)];
   } else if (isToday) {
-    body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', '#00BE06'),
-      line(d.status || '已签到'), line((d.extra ? d.extra + ' · ' : '') + signTime + ' 签到')];
+    body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', /\+0$/.test(gain) ? '#FF9500' : '#00BE06'),
+      line(d.extra || d.status || '已签到', 3), line(signTime + ' 签到')];
   } else {
     body = [big('今日未签', '等 ' + signTime, '#FF9500'),
       line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];

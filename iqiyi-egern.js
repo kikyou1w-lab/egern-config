@@ -1,13 +1,16 @@
 // 爱奇艺成长值/摇一摇（Egern 版，自己写的接口调用）
-// VIP 签到服务已下线（2026-04-01），现只查成长值+摇一摇抽奖，收益以接口实际返回为准。
+// VIP 签到服务已下线（2026-04-01），现查成长值+摇一摇(最多3次)+白金抽奖+抽奖，收益以接口实际返回为准。
+// 2027-01-01 修 +0：旧版只摇1次且参数不全、摇前查值当今日获得、结果被小组件截断；
+// 现补全参数连摇到次数用完、补白金/抽奖、全部跑完复查今日成长值，原因写进小组件。
+// 成长值本身靠观看等任务，上游现行脚本也无自动做成长任务接口，拿不到时如实显示原因。
 // 用法：装模块、开解密信任证书，打开爱奇艺进会员页一次抓 CK；每天 8:10 自动跑。
 // 2026-12-31 修超时/收尾/节流：单请求限时含读正文、整体截止+硬兜底、
 // 今日成功锁与运行锁对 cron/手动全入口生效，失败不写 daily（小组件按 daily 日期判已签）。
 const NAME="爱奇艺",DEF_H=8,DEF_M=10;
 const STATE_KEY="iqiyi_egern_state_v1",DAILY_KEY="iqiyi_egern_daily_v1",ATTEMPT_KEY="iqiyi_egern_attempt_v1";
-// 单请求 12s（含 text）× 最多 4 段串行，整体截止 40s 收缩后续预算，硬兜底 45s 保证收尾，
-// 模块 timeout 60s 在其外层，内部先收尾不被 Egern 杀掉。
-const REQ_TIMEOUT_MS=12000,OVERALL_MS=40000,HARD_MS=45000,RUN_LOCK_MS=60000,RETRY_MS=30*60*1000;
+// 单请求 10s（含 text），整体截止 90s 收缩后续预算，硬兜底 100s 保证收尾，
+// 模块 timeout 120s 在其外层，内部先收尾不被 Egern 杀掉。
+const REQ_TIMEOUT_MS=10000,OVERALL_MS=90000,HARD_MS=100000,RUN_LOCK_MS=120000,RETRY_MS=30*60*1000;
 const MIN_BUDGET_MS=800,LOTTERY_MIN_MS=1500;
 const FIELDS=["P00001","P00002","P00003","__dfp","QC005","P00007","P00010"];
 
@@ -33,9 +36,9 @@ function withTimeout(promise,ms,label){
     e=>{clearTimeout(timer);throw e;});
 }
 function successToday(S){const d=sGet(S,DAILY_KEY);
-  return d&&d.date===today()&&(d.ok===true||d.status==="已完成")?d:null;}
+  return d&&d.date===today()&&d.ver>=2&&(d.ok===true||d.status==="已完成")?d:null;} // ver<2 是旧版+0记录，允许更新后今天重跑一次
 function saveSuccess(S,gain,extra){const t=new Date(),st=signTime(S);
-  sSet(S,DAILY_KEY,{date:today(),gain:gain||"",status:"已完成",ok:true,extra:extra||"",
+  sSet(S,DAILY_KEY,{date:today(),ver:2,gain:gain||"",status:"已完成",ok:true,extra:extra||"",
   signTime:z2(st.h)+":"+z2(st.m),updatedAt:today()+" "+z2(t.getHours())+":"+z2(t.getMinutes())});}
 function load(S){return sGet(S,STATE_KEY)||{};}
 
@@ -113,6 +116,75 @@ async function query(S,st){
   mergeSetCookie(S,st,info.setCookie);
   return info;
 }
+
+function uuid(){return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==="x"?r:(r&0x3|0x8)).toString(16);});}
+function budgetLeft(S){return S.deadline-Date.now();}
+function joinPrizes(a){const m={};a.forEach(x=>{m[x]=(m[x]||0)+1;});
+  return Object.keys(m).map(k=>m[k]>1?k+"×"+m[k]:k).join("、");}
+// 摇一摇：上游连摇到「抽奖次数用完」（一般3次），参数须带 deviceID/version/platform/extendParams，
+// 旧版只带 P00001 摇1次，常无 title。返回 {titles,msg}
+async function shake(S,st){
+  const titles=[];let msg="";
+  for(let i=0;i<3;i++){
+    if(budgetLeft(S)<LOTTERY_MIN_MS){msg="时间不足已跳过";break;}
+    const q="P00001="+encodeURIComponent(st.cookies.P00001)+"&deviceID="+uuid()+
+      "&version=15.3.0&platform="+uuid().slice(0,16)+"&lotteryType=0&actCode=0k9GkUcjqqj4tne8"+
+      "&extendParams="+encodeURIComponent(JSON.stringify({appIds:"iqiyi_pt_vip_iphone_video_autorenew_12m_348yuan_v2",supportSk2Identity:true,testMode:"0",iosSystemVersion:"17.4",bundleId:"com.qiyi.iphone"}));
+    try{
+      const lot=await getJSON(S,"https://act.vip.iqiyi.com/shake-api/lottery?"+q,ckLine(st.cookies),"https://vip.iqiyi.com/","摇一摇");
+      mergeSetCookie(S,st,lot.setCookie);
+      if(lot.json&&lot.json.code==="A00000"){
+        const t=lot.json.data&&lot.json.data.title;if(t)titles.push(String(t));else msg="无奖品";
+      }else{msg=(lot.json&&lot.json.msg)||("HTTP "+lot.status);break;}
+    }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";break;}
+    if(S.finished)break;
+  }
+  return{titles,msg};
+}
+// 白金抽奖：先 giveTimes 领次数（浏览x2+预约），再 lotto 最多5次
+async function platinum(S,st){
+  const gifts=[];let msg="";
+  const p1=encodeURIComponent(st.cookies.P00001);
+  for(const code of["browseWeb","browseWeb","bookingMovie"]){
+    if(budgetLeft(S)<LOTTERY_MIN_MS)break;
+    try{await getJSON(S,"https://pcell.iqiyi.com/lotto/giveTimes?actCode=bcf9d354bc9f677c&timesCode="+code+"&P00001="+p1,ckLine(st.cookies),"https://vip.iqiyi.com/","白金领次数");}catch(e){}
+    if(S.finished)return{gifts,msg};
+  }
+  for(let i=0;i<5;i++){
+    if(budgetLeft(S)<LOTTERY_MIN_MS){msg="时间不足已跳过";break;}
+    try{
+      const r=await getJSON(S,"https://pcell.iqiyi.com/lotto/lottery?actCode=bcf9d354bc9f677c&P00001="+p1,ckLine(st.cookies),"https://vip.iqiyi.com/","白金抽奖");
+      const g=r.json&&r.json.data&&r.json.data.giftName;
+      if(g&&String(g).indexOf("未中奖")<0)gifts.push(String(g));
+      else if(!g)msg=(r.json&&r.json.msg)||"未中奖";
+    }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";break;}
+    if(S.finished)break;
+  }
+  return{gifts,msg};
+}
+// 抽奖（iface2）：先查剩余次数再抽，须 P00003；缺字段如实跳过
+async function draw(S,st){
+  const prizes=[];let msg="";
+  const ck=st.cookies||{};
+  if(!ck.P00003)return{prizes,msg:"缺P00003未抽"};
+  const base="app_k=b398b8ccbaeacca840073a7ee9b7e7e6&app_v=11.6.5&platform_id=10&dev_os=8.0.0&dev_ua=FRD-AL10&net_sts=1"+
+    "&qyid="+encodeURIComponent(ck.QC005||"")+"&psp_uid="+encodeURIComponent(ck.P00003)+
+    "&psp_cki="+encodeURIComponent(ck.P00001)+"&psp_status=3&secure_v=1&secure_p=GPhone";
+  try{
+    const q=await getJSON(S,"https://iface2.iqiyi.com/aggregate/3.0/lottery_activity?lottery_chance=1&"+base+"&req_sn="+Date.now(),ckLine(ck),"https://vip.iqiyi.com/","查抽奖次数");
+    let chance=0;
+    if(q.json&&!q.json.code)chance=parseInt(q.json.daysurpluschance,10)||0;
+    else msg=(q.json&&((q.json.kv&&q.json.kv.msg)||q.json.errorReason))||"次数查询失败";
+    if(!chance&&!msg)msg="抽奖机会不足";
+    for(let i=0;i<Math.min(chance,3);i++){
+      if(budgetLeft(S)<LOTTERY_MIN_MS)break;
+      const r=await getJSON(S,"https://iface2.iqiyi.com/aggregate/3.0/lottery_activity?"+base+"&req_sn="+Date.now(),ckLine(ck),"https://vip.iqiyi.com/","抽奖");
+      if(r.json&&!r.json.code&&r.json.awardName)prizes.push(String(r.json.awardName));
+      if(S.finished)break;
+    }
+  }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";}
+  return{prizes,msg};
+}
 async function run(S){
   const acq=acquire(S);
   if(!acq.ok){
@@ -147,24 +219,34 @@ async function run(S){
     if(!info.json||info.json.code!=="A00000"){
       finish(S,"登录态失效或风控","自动刷新也失败，接口返回 "+((info.json&&(info.json.code+" "+(info.json.msg||"")))||("HTTP "+info.status))+"\n请打开爱奇艺会员页一次重新抓 CK");
       result="invalid";return result;}
-    const cookie=ckLine(st.cookies),p1=encodeURIComponent(st.cookies.P00001);
-    const d=info.json.data||{};
-    const lines=["VIP等级 "+(d.level??"-")+" · 成长值 "+(d.growthvalue??"-"),
-      "今日成长值 +"+(d.todayGrowthValue??0)+(d.deadline?" · 到期 "+d.deadline:"")];
-    let gain="成长值 +"+(d.todayGrowthValue??0);
-    if(S.deadline-Date.now()<LOTTERY_MIN_MS){
-      lines.push("摇一摇：本次时间不足已跳过");
-    }else{
-      try{
-        const lot=await getJSON(S,"https://act.vip.iqiyi.com/shake-api/lottery?P00001="+p1+"&lotteryType=0&actCode=0k9GkUcjqqj4tne8",cookie,"https://vip.iqiyi.com/","摇一摇");
-        mergeSetCookie(S,st,lot.setCookie);
-        const title=(lot.json&&lot.json.data&&lot.json.data.title)||(lot.json&&lot.json.msg)||"无结果";
-        lines.push("摇一摇："+title);
-        if(lot.json&&lot.json.data&&lot.json.data.title)gain=String(title);
-      }catch(e){lines.push("摇一摇："+(e&&e.code==="TIMEOUT"?"请求超时":"请求失败"));}
+    const d0=info.json.data||{};
+    const beforeGain=Number(d0.todayGrowthValue)||0;
+    const sh=await shake(S,st);if(S.finished)return result="aborted";
+    const pl=await platinum(S,st);if(S.finished)return result="aborted";
+    const dr=await draw(S,st);if(S.finished)return result="aborted";
+    // 全部跑完复查：今日成长值以复查为准（旧版拿摇前的值，永远可能+0）
+    let d=d0;
+    if(budgetLeft(S)>=MIN_BUDGET_MS){
+      try{const again=await query(S,st);if(again.json&&again.json.code==="A00000")d=again.json.data||d0;}catch(e){}
     }
+    if(S.finished)return result="aborted";
+    const todayGain=Number(d.todayGrowthValue)||0;
+    const shakeTxt=sh.titles.length?joinPrizes(sh.titles):(sh.msg||"未中奖");
+    const platTxt=pl.gifts.length?joinPrizes(pl.gifts):(pl.msg||"未中奖");
+    const drawTxt=dr.prizes.length?joinPrizes(dr.prizes):(dr.msg||"未中奖");
+    const reason=todayGain>0?"":(sh.titles.length||pl.gifts.length||dr.prizes.length
+      ?"抽奖有奖但不加成长值，成长值靠观看等任务"
+      :"摇一摇/抽奖未中，成长值靠观看等任务，今日未做");
+    const lines=["VIP等级 "+(d.level??"-")+" · 成长值 "+(d.growthvalue??"-"),
+      "今日成长值 +"+todayGain+(d.deadline?" · 到期 "+d.deadline:""),
+      "摇一摇："+shakeTxt,"白金抽奖："+platTxt,"抽奖："+drawTxt];
+    if(reason)lines.push(reason);
+    const prizes=[].concat(sh.titles,pl.gifts,dr.prizes);
+    const gain=todayGain>0?"成长值 +"+todayGain:(prizes.length?prizes[0]:"成长值 +0");
+    const extra="摇一摇:"+shakeTxt+" · 白金:"+platTxt+" · 抽奖:"+drawTxt+(reason?" · "+reason:"")+
+      " · VIP"+(d.level??"-")+" 成长值"+(d.growthvalue??"-")+" 今日+"+todayGain;
     if(S.finished)return result="aborted"; // 硬兜底已收尾，不再落盘冒充成功
-    saveSuccess(S,gain,lines.join(" · "));
+    saveSuccess(S,gain,extra);
     result="success";
     finish(S,"今日结果",lines.join("\n"));
     return result;
