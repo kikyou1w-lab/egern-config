@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>海口天气工具站</title>
+<meta name="description" content="海口每日天气、降雨与风力提醒、出门建议，每天自动更新。">
+<style>
+  :root{color-scheme:dark;--bg:#0b1622;--card:#122334;--line:#1e3a52;--txt:#eef6fb;--dim:#9db8c9;--acc:#ffb454;--blue:#57c7e3}
+  *{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#0b1622,#0e2233);color:var(--txt);min-height:100vh}
+  main{max-width:760px;margin:0 auto;padding:28px 18px 40px}
+  h1{font-size:28px;margin:0 0 4px}.sub{color:var(--dim);font-size:14px;margin-bottom:20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;margin-bottom:14px}
+  .now{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}.temp{font-size:64px;font-weight:700;line-height:1}
+  .desc{font-size:20px;color:var(--acc)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:16px}
+  .cell{background:#0d1d2c;border-radius:12px;padding:12px}.cell b{display:block;font-size:18px;margin-top:2px}.cell span{color:var(--dim);font-size:13px}
+  h2{font-size:17px;margin:0 0 12px}.day{display:flex;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line);font-size:15px}
+  .day:first-of-type{border-top:0}.rain{color:var(--blue)}#tip{font-size:16px;line-height:1.7}
+  footer{color:var(--dim);font-size:13px;text-align:center;margin-top:22px;line-height:1.8}
+  #err{display:none;color:#ffb0a0}
+</style>
+</head>
+<body>
+<main>
+  <h1>🌴 海口天气工具站</h1>
+  <div class="sub">每日天气 · 降雨提醒 · 出门建议 — <span id="date"></span></div>
+
+  <section class="card">
+    <div class="now"><div class="temp" id="temp">--°</div><div class="desc" id="desc">加载中…</div></div>
+    <div class="grid">
+      <div class="cell"><span>体感温度</span><b id="feel">--</b></div>
+      <div class="cell"><span>湿度</span><b id="hum">--</b></div>
+      <div class="cell"><span>风速</span><b id="wind">--</b></div>
+      <div class="cell"><span>今日降雨概率</span><b id="rainp">--</b></div>
+    </div>
+    <p id="err">天气数据暂时拉不到，过一会儿刷新再试。</p>
+  </section>
+
+  <section class="card"><h2>出门建议</h2><div id="tip">正在看今天的天气…</div></section>
+  <section class="card"><h2>接下来几天</h2><div id="days"></div></section>
+
+  <footer>数据来源：wttr.in，每次打开自动更新<br>海口天气工具站 · 个人小工具页</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+$("date").textContent=new Date().toLocaleDateString("zh-CN",{month:"long",day:"numeric",weekday:"long"});
+const DESC={"113":"晴","116":"多云","119":"阴","122":"阴天","143":"有雾","176":"附近有阵雨","179":"附近有阵雪","182":"附近有冻雨","185":"附近有毛毛雨","200":"附近有雷雨","227":"有雪","230":"暴雪","248":"雾","260":"冻雾","263":"小毛毛雨","266":"毛毛雨","281":"冻毛毛雨","284":"大冻毛毛雨","293":"小雨","296":"小雨","299":"中雨","302":"中雨","305":"大雨","308":"大雨","311":"冻雨","314":"大冻雨","317":"雨夹雪","320":"雨夹雪","323":"小雪","326":"小雪","329":"中雪","332":"中雪","335":"大雪","338":"大雪","350":"冰粒","353":"阵雨","356":"大阵雨","359":"暴雨","362":"雨夹雪阵","365":"雨夹雪阵","368":"阵雪","371":"大阵雪","374":"冰粒阵","377":"冰粒阵","386":"雷阵雨","389":"强雷阵雨","392":"雷阵雪","395":"强雷阵雪"};
+fetch("https://wttr.in/Haikou?format=j1").then(r=>r.json()).then(d=>{
+  const c=d.current_condition[0],today=d.weather[0];
+  const rainp=Math.max(...today.hourly.map(h=>+h.chanceofrain||0));
+  $("temp").textContent=c.temp_C+"°";
+  $("desc").textContent=DESC[c.weatherCode]||c.weatherDesc[0].value;
+  $("feel").textContent=c.FeelsLikeC+"°C";
+  $("hum").textContent=c.humidity+"%";
+  $("wind").textContent=c.winddir16Point+" "+c.windspeedKmph+" km/h";
+  $("rainp").textContent=rainp+"%";
+  const tips=[];
+  tips.push(rainp>=50?"今天大概率下雨，出门带伞。":rainp>=25?"今天可能有阵雨，带把伞稳妥。":"今天基本不下雨，不用带伞。");
+  if(+c.windspeedKmph>=25)tips.push("风比较大，注意防风，骑车慢点。");
+  if(+c.temp_C>=30)tips.push("气温高，注意防晒补水。");
+  if(+c.temp_C<=18)tips.push("有点凉，出门加件外套。");
+  if(+c.humidity>=85)tips.push("湿度很高，体感闷，衣服不容易干。");
+  $("tip").textContent=tips.join("");
+  $("days").innerHTML=d.weather.map(w=>{
+    const rp=Math.max(...w.hourly.map(h=>+h.chanceofrain||0));
+    const dt=new Date(w.date+"T00:00:00").toLocaleDateString("zh-CN",{month:"numeric",day:"numeric",weekday:"short"});
+    return `<div class="day"><span>${dt}</span><span>${w.mintempC}~${w.maxtempC}°C</span><span class="rain">降雨 ${rp}%</span></div>`;
+  }).join("");
+}).catch(()=>{$("desc").textContent="加载失败";$("err").style.display="block";$("tip").textContent="数据没拉到，先看手机自带天气。";});
+</script>
+</body>
+</html>
