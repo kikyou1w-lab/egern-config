@@ -158,7 +158,7 @@ function fetchJSON(url, body, cookie) {
                 return;
             }
             try { finish(null,JSON.parse(r.body)); } catch (_) { finish(problem('响应不是有效 JSON', 'network')); }
-        }, () => finish(problem('网络异常，结果待核对', 'network')));
+        }, e => finish(e && e.qq ? e : problem('网络异常，结果待核对', 'network')));
     });
 }
 
@@ -600,14 +600,51 @@ async function scan(data,src,stats) {
     return group;
 }
 
+// 任务列表是只读查询，网络抖动自动重试一次（预算够才重试）；重试成功不报异常。
+// 123 这类数字只是任务组编号（FloorID），不是接口返回码，单组偶发失败不等于领奖坏了。
+async function scanRetry(data,src,stats) {
+    try { return await scan(data,src,stats); }
+    catch (e) {
+        if (!e || e.kind !== 'network' || remaining() < 12000) throw e;
+        qlog('重试', src.label + ' 网络异常，1.5 秒后重试一次');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return scan(data,src,stats);
+    }
+}
+
+// 单组失败先记连续次数：偶发只记日志下轮再查，不进异常通知；同一组连续3轮
+// （约15分钟）都查不到才报异常，避免把一次网络抖动误报成故障。
+function srcFailNote(stats,src,e) {
+    const th = read(QTHROTTLE, {}) || {};
+    const fails = Object.assign({}, th.srcFails || {});
+    fails[src.label] = (Number(fails[src.label]) || 0) + 1;
+    try { write(QTHROTTLE, Object.assign({}, th, { srcFails: fails })); } catch (_) {}
+    if (fails[src.label] >= 3) {
+        stats.issues.push(src.label + '：连续' + fails[src.label] + '轮未查到（' + errText(e) + '），该组任务暂未核对');
+        qlog('异常', src.label + ' 连续失败 ' + fails[src.label] + ' 轮：' + errText(e));
+    } else {
+        stats.partial.push(src.label);
+        qlog('跳过', src.label + ' 本轮未查到（' + errText(e) + '），下轮重试，不报异常');
+    }
+}
+function srcOkNote(src) {
+    const th = read(QTHROTTLE, {}) || {};
+    if (th.srcFails && th.srcFails[src.label]) {
+        const fails = Object.assign({}, th.srcFails);
+        delete fails[src.label];
+        try { write(QTHROTTLE, Object.assign({}, th, { srcFails: fails })); } catch (_) {}
+    }
+}
+
 async function queryTasks(data,stats) {
     const list = sources();
-    let failures = 0;
+    let failures = 0, okCount = 0;
     for (const src of list) {
-        try { await scan(data,src,stats); failures = 0; }
+        try { await scanRetry(data,src,stats); failures = 0; okCount++; srcOkNote(src); }
         catch (e) {
-            problemAt(stats,src.label,e);
-            if (e.kind === 'network' && ++failures >= 2) throw problem('网络连续异常，本轮停止','stop');
+            if (e && (e.kind === 'stop' || e.kind === 'later')) throw e;
+            srcFailNote(stats,src,e);
+            if (e.kind === 'network' && ++failures >= 2 && !okCount) throw problem('网络连续异常，本轮停止','stop');
         }
     }
     if (!stats.tasks.size) throw problem('本轮未取得有效任务列表');
@@ -615,7 +652,7 @@ async function queryTasks(data,stats) {
     const pending = Array.from(stats.tasks.values()).some(t => t._src === ordinary && classify(t) === 'pending');
     if (pending && remaining() > 12000) {
         qlog('复查','重新核对普通任务进度');
-        try { await scan(data,ordinary,stats); } catch (e) { problemAt(stats,'复查日常进度',e); }
+        try { await scanRetry(data,ordinary,stats); } catch (e) { if (!e || e.kind !== 'network') problemAt(stats,'复查日常进度',e); else qlog('跳过','复查日常进度网络异常，下轮再查'); }
     }
 }
 
@@ -632,7 +669,7 @@ async function completeAllTasks(data,stats) {
         const label = taskTitle(task);
         await pause('领奖：' + label);
         let latest;
-        try { latest = (await scan(data,task._src,stats)).get(key); }
+        try { latest = (await scanRetry(data,task._src,stats)).get(key); }
         catch (e) {
             unavailable.add(task._src);
             problemAt(stats,'领奖前复查 ' + task._src.label,e);
@@ -677,7 +714,7 @@ async function completeAllTasks(data,stats) {
     for (const src of touched) {
         if (remaining() < 4500) break;
         try {
-            const group = await scan(data,src,stats);
+            const group = await scanRetry(data,src,stats);
             for (const [k,t] of group) {
                 if (stats.unknown.has(k) && classify(t) === 'done') {
                     stats.unknown.delete(k); stats.reconciled++;
@@ -744,6 +781,8 @@ function summarize(stats, isCron) {
         qlog('状态', '已完成/已领（不含累计视频）' + counts.done + ' · 未开放或状态未知 ' + counts.inactive + ' · 已排除 ' + counts.excluded);
     }
     if (counts.ready) parts.push('留待下轮复查 ' + counts.ready + ' 项');
+    if (!stats.paid.size && !counts.ready && stats.tasks.size) parts.push('当前无可领任务：待完成需在App内做、视频需观看，余额未涨属正常');
+    if (stats.partial && stats.partial.length) parts.push('部分任务组本轮未查到（' + stats.partial.join('、') + '），下轮自动重试');
     if (stats.reconciled) parts.push('另 ' + stats.reconciled + ' 项已完成，未计金额');
     if (stats.unknown.size) parts.push('发奖待核实 ' + stats.unknown.size + ' 项');
     if (stats.draws) parts.push('抽奖 ' + stats.draws + ' 次 ' + stats.gifts.slice(0,4).join('、'));
@@ -787,7 +826,8 @@ function updateThrottle(stats, data, prev) {
             noCkNotifyAt: Number(cur.noCkNotifyAt || (prev && prev.noCkNotifyAt)) || 0,
             notifySig: cur.notifySig || '',
             notifyAt: Number(cur.notifyAt) || 0,
-            rainFailDay: cur.rainFailDay || ''
+            rainFailDay: cur.rainFailDay || '',
+            srcFails: cur.srcFails || {}
         });
     } catch (_) {}
 }
@@ -809,7 +849,7 @@ async function run(isCron) {
     if (since >= 0 && since < LOCK_MS) { qlog('跳过','上一轮还在运行'); return; }
     lease = String(started);
     if (prefsSet(lease,LOCK) === false) throw problem('无法保存运行锁');
-    const stats = {first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false};
+    const stats = {first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false,partial:[]};
     try {
         qlog('运行','v' + VERSION + ' · 只领取可领任务 · 间隔 2 秒');
         await pause('本轮启动');
