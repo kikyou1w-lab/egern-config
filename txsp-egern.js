@@ -70,7 +70,11 @@ function capture(req){
     const wasNeed=!!st.needRecapture;
     if(hasCore(st.cookies)&&(wasNeed||fromPb))st.needRecapture=false;
     CTX.storage.setJSON(STATE_KEY,st);
-    if(hasCore(st.cookies)&&(!had||wasNeed))notify("CK 获取成功","登录凭证已自动保存，每日自动签到领 V力值");}
+    if(hasCore(st.cookies)&&(!had||wasNeed)){
+      // 并行请求会同时读到待重抓状态连弹两次: 10 分钟内只通知一次
+      let last=0;try{last=Number(CTX.storage.get("txsp_ck_notify_ts")||0);}catch(e){}
+      if(Date.now()-last>10*60*1000){try{CTX.storage.set("txsp_ck_notify_ts",String(Date.now()));}catch(e){}
+        notify("CK 获取成功","登录凭证已自动保存，每日自动签到领 V力值");}}}
 }
 function markRecapture(st){try{st.needRecapture=true;CTX.storage.setJSON(STATE_KEY,st);}catch(e){}}
 function diag(rf,ck){

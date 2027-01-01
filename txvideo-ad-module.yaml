@@ -25,16 +25,16 @@ scriptings:
   - http_request:
       name: "腾讯视频净化-请求"
       match: "^https?://i\\.video\\.qq\\.com/(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261231b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20270101a"
       body_required: true
       binary_body: true
-      max_size: 4194304
+      max_size: 1048576
       timeout: 10
       update_interval: 3600
   - http_response:
       name: "腾讯视频净化-响应"
       match: "^https?://i\\.video\\.qq\\.com/(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261231b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20270101a"
       body_required: true
       binary_body: true
       max_size: 4194304
@@ -43,7 +43,7 @@ scriptings:
   - http_response:
       name: "腾讯视频净化-iacc"
       match: "^https?://iacc\\.qq\\.com/(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261231b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20270101a"
       body_required: true
       binary_body: true
       max_size: 4194304
@@ -52,7 +52,7 @@ scriptings:
   - http_response:
       name: "腾讯视频净化-tab"
       match: "^https?://config\\.ab\\.qq\\.com/tab/GetTabRemoteConfig(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261231b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20270101a"
       body_required: true
       binary_body: true
       max_size: 4194304
@@ -61,7 +61,7 @@ scriptings:
   - http_response:
       name: "腾讯视频净化-rdelivery"
       match: "^https://rdelivery\\.qq\\.com/v1/sdkconfig/get(\\?.*)?$"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20261231b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/txvideo-ad-egern.js?v=20270101a"
       body_required: true
       binary_body: false
       max_size: 4194304

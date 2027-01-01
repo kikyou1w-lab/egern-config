@@ -3,6 +3,8 @@
 // bodyBytes 二进制改写），2026-12-30 内置原文（sha256 1c8d1129…），本文件只做环境垫片。
 // 修复真机超时: 旧版每次运行先联网拉原脚本(最长15秒)+内部等 $done(25秒)，叠加超过模块
 // 30 秒上限被 Egern 终止；现原脚本内置、同步执行同步收尾，无网络等待。
+// 2027-01-01a 净化-请求超时: 请求侧大包/无广告函数名快速放行, 读 body 限时 1.5 秒,
+// 改写死线 2.5 秒, 请求入口 max_size 降 1MB(超限 Egern 直接放行不进脚本)。
 // 2026-12-31b 残余超时复查: 读 body 的限时定时器没清(成功也要等它到期, 运行时可能
 // 等定时器排空才放行)、gzip 解压无上限(1MB 压缩可解出 1GB, 本地实测 17 秒)、
 // 同步改写无 CPU 死线、模块 timeout=120 把任何挂死放大成等 2 分钟。本版: 定时器
@@ -799,7 +801,7 @@ function __txOriginal() {
   function main() {
     const url = $request.url || "", host = (url.split("/")[2] || "").split(":")[0];
     const isResp = typeof $response !== "undefined" && $response !== null;
-    DEADLINE = Date.now() + 4000;
+    DEADLINE = Date.now() + 2500;
     try {
       if (!isResp) {
         const b = host === "i.video.qq.com" ? toU8($request.bodyBytes) : null;
@@ -860,12 +862,26 @@ export default async function (ctx) {
       try {
         return await Promise.race([
           obj.arrayBuffer(),
-          new Promise(r => { timer = setTimeout(() => r(null), 3000); })
+          new Promise(r => { timer = setTimeout(() => r(null), 1500); })
         ]);
       } catch (e) { return null; }
       finally { if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer); }
     };
     bytes = await readBody(isResp ? ctx.response : ctx.request);
+    // 2027-01-01 净化-请求仍超时: 请求侧只处理广告函数请求(小包)。大包/头部扫不到
+    // 广告函数名的普通请求直接放行, 不整包 gunzip+解析; gzip 大包同样放行。
+    if (!isResp && bytes) {
+      const bl0 = bytes.byteLength != null ? bytes.byteLength : bytes.length;
+      if (bl0 > 1048576) return undefined;
+      const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const gz = u8[0] === 0x1f && u8[1] === 0x8b;
+      if (gz && bl0 > 262144) return undefined;
+      if (!gz) {
+        const head = new TextDecoder('utf-8', { fatal: false }).decode(u8.subarray(0, Math.min(bl0, 8192)));
+        const marks = ['GetSplash','GetPushAd','GetSpeedPanelAd','GetSlotAdData','GetSearchAdData','GetDownloadAdData','GetAds','GetUnifiedRefreshAds','InPlayTouchpoints','GetPromotionHub','getUpgradeDialogData','getHomeGrowPopupUrl','GetRewardPendant','GetPersonalCenterAdData','getNaviPage'];
+        if (!marks.some(m => head.indexOf(m) >= 0)) return undefined;
+      }
+    }
     const blen = bytes ? (bytes.byteLength != null ? bytes.byteLength : bytes.length) : 0;
     // 没读到/读超时/空 body/超 4MB(max_size 之外再兜一层): 原样放行, 不改写也不等待
     if (!bytes || !blen || blen > 4194304) return undefined;
