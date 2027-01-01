@@ -46,7 +46,9 @@ export default async function (ctx) {
       line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')),
       line(d.status || '')];
   }
-  body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
+  // 上轮运行=脚本每5分钟真跑的时间（静默轮次也记），刷新=小组件自身10分钟刷新，别混。
+  const lastRun = (d && d.lastRunAt) || (d && d.updatedAt ? String(d.updatedAt).slice(11, 16) : '');
+  body.push(line((lastRun ? '上轮运行 ' + lastRun + ' · ' : '') + '每5分钟跑 · 小组件' + z(t.getHours()) + ':' + z(t.getMinutes()) + '刷新'));
 
   // 整宽白卡：必须经 cards row 包裹，leftCard flex:1 才横向占满（探针同款）
   const leftCard = lines => ({

@@ -126,7 +126,20 @@ function remaining() { return WINDOW_MS - (Date.now() - started); }
 function guard(data) {
     if (String(prefsGet(LOCK)) !== lease || businessDay() !== day) throw problem('运行锁变化或已跨日，留到下轮', 'stop');
     const current = read(QK, null);
-    if (!current || String(current.uin) !== String(data.uin) || current.authst !== data.authst) throw problem('登录状态发生变化，请重新运行', 'stop');
+    if (!current || !current.authst) throw problem('登录状态已被清除，留到下轮', 'stop');
+    // 换了账号才需要整轮重跑（run 里自动重跑一次，不报异常）；同一账号只是
+    // 运行中途抓CK更新了凭证（老板打开QQ音乐签到页就会刷新），直接切新凭证
+    // 继续本轮。旧版一律抛「登录状态发生变化」中止，余额查询被跳过不显示。
+    if (String(current.uin) !== String(data.uin)) throw problem('登录账号已切换', 'login');
+    if (current.authst !== data.authst) {
+        data.authst = current.authst;
+        if (current.refresh_key) data.refresh_key = current.refresh_key;
+        if (current.login_type) data.login_type = current.login_type;
+        if (current.act_id) data.act_id = current.act_id;
+        if (current.scene_id) data.scene_id = current.scene_id;
+        data.updated_at = current.updated_at || Date.now();
+        qlog('凭证', '运行中登录状态已更新，已自动切换新凭证继续本轮');
+    }
 }
 
 async function pause(label) {
@@ -509,8 +522,10 @@ async function redPacketRain(data, stats, isCron) {
         stats.rain += completed;
         stats.rainCoins += coins;
         stats.coins += coins;
-        stats.gifts.push('红包雨' + completed + '次');
-        qlog('红包雨', '领取 ' + completed + ' 次' + (coins ? '，+' + coins + ' 金币' : ''));
+        // completed 只在 DrawPrizes 成功后才加，是成功次数不是尝试次数；
+        // 金额字段没解析到时明说未提供，不写成 +0 冒充没得。
+        stats.gifts.push('红包雨成功' + completed + '次' + (coins ? '+'+coins+'金币' : ''));
+        qlog('红包雨', '成功领取 ' + completed + ' 次' + (coins ? '，+' + coins + ' 金币' : '，金额回执未提供，以余额为准'));
     }
     if (failMsg && !completed) rainFail(stats, failMsg, isCron);
     else if (failMsg) qlog('红包雨', '已领 ' + completed + ' 次，后续失败：' + failMsg);
@@ -585,7 +600,7 @@ function collect(root,source) {
 }
 
 function problemAt(stats,stage,e) {
-    if (e && (e.kind === 'stop' || e.kind === 'later')) throw e;
+    if (e && (e.kind === 'stop' || e.kind === 'later' || e.kind === 'login')) throw e;
     const msg = stage + '：' + errText(e);
     stats.issues.push(msg);
     qlog('异常',msg);
@@ -744,12 +759,25 @@ function qqSaveDaily(stats){
   const sameDay=prev&&prev.date===today;
   const coins=(sameDay?Number(prev.coins||0):0)+Number(stats.coins||0);
   const gifts=[...(sameDay&&Array.isArray(prev.gifts)?prev.gifts:[]),...(stats.gifts||[])].slice(-6);
+  // 余额必留：本轮查到用本轮，查不到保留上轮余额并标明，小组件不空白。
+  const bal=(stats.balance!==null&&stats.balance!==undefined)?stats.balance:(prev&&prev.balance!==undefined?prev.balance:null);
   CTX.storage.setJSON('qqmusic_egern_daily_v1',{date:today,
     gain:'+'+coins+' 金币'+(gifts.length?' · '+gifts.join('、'):''),
     status:stats.daily&&stats.daily.length?stats.daily.join('；'):'今日任务已跑',
-    extra:(stats.balance!==null&&stats.balance!==undefined?'余额 '+stats.balance:''),
-    coins:coins,gifts:gifts,signTime:z(st.h)+':'+z(st.m),
+    extra:(bal!==null&&bal!==undefined?'余额 '+bal+((stats.balance===null||stats.balance===undefined)?'（上轮）':''):'余额未查到'),
+    balance:bal,coins:coins,gifts:gifts,signTime:z(st.h)+':'+z(st.m),
+    lastRunAt:`${z(t.getHours())}:${z(t.getMinutes())}`,
     updatedAt:`${today} ${z(t.getHours())}:${z(t.getMinutes())}`});}catch(e){}
+}
+// 每轮一启动就记上轮运行时间（只动 lastRunAt，不碰今日获得/余额），
+// 静默轮次小组件也能看出脚本在每5分钟真跑，不是没跑。
+function qqHeartbeat(){
+  try{const t=new Date();const z=n=>String(n).padStart(2,'0');
+  let prev=null;try{prev=CTX.storage.getJSON('qqmusic_egern_daily_v1');}catch(e){}
+  const today=`${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
+  const base=(prev&&typeof prev==='object')?prev:{date:today,gain:'',status:'',extra:'',coins:0,gifts:[]};
+  base.lastRunAt=`${z(t.getHours())}:${z(t.getMinutes())}`;
+  CTX.storage.setJSON('qqmusic_egern_daily_v1',base);}catch(e){}
 }
 
 function summarize(stats, isCron) {
@@ -770,7 +798,10 @@ function summarize(stats, isCron) {
     }
     const parts = ['任务领奖 ' + stats.paid.size + ' 次，回执 +' + stats.coins + ' 金币'];
     if (stats.noAmount) parts.push('其中 ' + stats.noAmount + ' 次未提供金额');
+    // 余额行必显示：本轮没查到就显示上轮余额并标明，再没有也明说未查到。
     if (stats.balance !== null) parts.push('余额 ' + stats.balance);
+    else if (stats.prevBalance !== null && stats.prevBalance !== undefined) parts.push('余额 ' + stats.prevBalance + '（上轮，本轮未查到）');
+    else parts.push('余额 未查到');
     if (stats.tasks.size) {
         parts.push('待完成 ' + counts.pending + ' · 待计时 ' + counts.timer + ' · 其他视频 ' + counts.video);
         if (!tiers.size) parts.push('累计视频 进度未知');
@@ -786,7 +817,7 @@ function summarize(stats, isCron) {
     if (stats.reconciled) parts.push('另 ' + stats.reconciled + ' 项已完成，未计金额');
     if (stats.unknown.size) parts.push('发奖待核实 ' + stats.unknown.size + ' 项');
     if (stats.draws) parts.push('抽奖 ' + stats.draws + ' 次 ' + stats.gifts.slice(0,4).join('、'));
-    if (stats.rain) parts.push('红包雨 ' + stats.rain + ' 次' + (stats.rainCoins ? '，+' + stats.rainCoins + ' 金币' : ''));
+    if (stats.rain) parts.push('红包雨成功 ' + stats.rain + ' 次' + (stats.rainCoins ? '，+' + stats.rainCoins + ' 金币' : '，金额回执未提供，以余额为准'));
     else if (!isCron && stats.rainChecked) parts.push('红包雨：当前无可领次数');
     else if (!isCron && stats.rainDeferred) parts.push('红包雨：本轮预算不足，未查');
     parts.push(...stats.daily);
@@ -832,25 +863,7 @@ function updateThrottle(stats, data, prev) {
     } catch (_) {}
 }
 
-async function run(isCron) {
-    const data = read(QK, null);
-    const throttle = read(QTHROTTLE, {}) || {};
-    if (!data || !data.uin || !data.authst) {
-        // 无 CK 时 cron 每5分钟弹一次纯属骚扰：6小时只提醒一次，手动运行照常提醒。
-        if (!isCron || Date.now() - (Number(throttle.noCkNotifyAt) || 0) >= NO_CK_NOTIFY_MS) {
-            notify3('QQ音乐 · ' + VERSION,'没有本机登录状态','装好模块开解密，重开 QQ音乐进入金币签到页一次');
-            try { write(QTHROTTLE, Object.assign({}, throttle, { noCkNotifyAt: Date.now() })); } catch (_) {}
-        } else qlog('跳过', '无登录状态，提醒已节流');
-        return;
-    }
-    started = Date.now(); day = businessDay();
-    // 老板亲定5分钟跑一次：cron不跳轮，旧版okAt/backoffUntil残留值一律忽略。
-    const since = started - Number(prefsGet(LOCK) || 0);
-    if (since >= 0 && since < LOCK_MS) { qlog('跳过','上一轮还在运行'); return; }
-    lease = String(started);
-    if (prefsSet(lease,LOCK) === false) throw problem('无法保存运行锁');
-    const stats = {first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false,partial:[]};
-    try {
+async function execute(data, stats, isCron) {
         qlog('运行','v' + VERSION + ' · 只领取可领任务 · 间隔 2 秒');
         await pause('本轮启动');
         guard(data);
@@ -860,6 +873,7 @@ async function run(isCron) {
                 stats.daily.push(await dailySign(data));
                 storeDay(data,'last_daily');
             } catch (e) {
+                if (e && e.kind === 'login') throw e;
                 const authBad = /登录|失效|过期|401|403|auth|token/i.test(errText(e));
                 if (!authBad) problemAt(stats,'签到',e);
                 else {
@@ -885,14 +899,52 @@ async function run(isCron) {
             try { await lottery(data,stats); }
             catch (e) { problemAt(stats,'抽奖',e); }
         }
-        if (remaining() > 1800) {
-            try { stats.balance = await coinBalance(data); }
-            catch (e) { problemAt(stats,'余额',e); }
+}
+
+async function run(isCron) {
+    let data = read(QK, null);
+    const throttle = read(QTHROTTLE, {}) || {};
+    if (!data || !data.uin || !data.authst) {
+        // 无 CK 时 cron 每5分钟弹一次纯属骚扰：6小时只提醒一次，手动运行照常提醒。
+        if (!isCron || Date.now() - (Number(throttle.noCkNotifyAt) || 0) >= NO_CK_NOTIFY_MS) {
+            notify3('QQ音乐 · ' + VERSION,'没有本机登录状态','装好模块开解密，重开 QQ音乐进入金币签到页一次');
+            try { write(QTHROTTLE, Object.assign({}, throttle, { noCkNotifyAt: Date.now() })); } catch (_) {}
+        } else qlog('跳过', '无登录状态，提醒已节流');
+        return;
+    }
+    started = Date.now(); day = businessDay();
+    // 老板亲定5分钟跑一次：cron不跳轮，旧版okAt/backoffUntil残留值一律忽略。
+    const since = started - Number(prefsGet(LOCK) || 0);
+    if (since >= 0 && since < LOCK_MS) { qlog('跳过','上一轮还在运行'); return; }
+    lease = String(started);
+    if (prefsSet(lease,LOCK) === false) throw problem('无法保存运行锁');
+    qqHeartbeat();
+    let prevBalance = null;
+    try { const prevDaily = CTX.storage.getJSON('qqmusic_egern_daily_v1'); if (prevDaily && prevDaily.balance !== undefined) prevBalance = prevDaily.balance; } catch (_) {}
+    const newStats = () => ({first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,prevBalance:prevBalance,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false,partial:[]});
+    let stats = newStats();
+    try {
+        try { await execute(data, stats, isCron); }
+        catch (e) {
+            if (!e || e.kind !== 'login') throw e;
+            // 登录账号中途切换：不报异常，换新账号登录状态自动重跑一轮。
+            // 已领项靠服务端状态防重复（可领才领、红包雨时段落盘），不会重复领。
+            qlog('凭证', '登录账号已切换，自动重跑一轮');
+            const fresh = read(QK, null);
+            if (!fresh || !fresh.uin || !fresh.authst) throw problem('登录状态已被清除，留到下轮', 'stop');
+            data = fresh; stats = newStats();
+            await execute(data, stats, isCron);
         }
     } catch (e) {
         if (e.kind === 'later') stats.later = errText(e);
+        else if (e.kind === 'login') { stats.later = '登录状态刚变化，下轮自动重跑'; qlog('跳过', stats.later); }
         else { stats.issues.push(errText(e)); qlog('停止',errText(e)); }
     } finally {
+        // 余额必查：前面任何一步中止也不能跳过余额（旧版16:55就是这样丢的）。
+        if (stats.balance === null && remaining() > 1800) {
+            try { stats.balance = await coinBalance(data); }
+            catch (e) { if (!e || e.kind !== 'login') qlog('异常', '余额：' + errText(e)); }
+        }
         // 收尾永不抛错：汇总失败只记日志，锁必删，不再误弹「本轮中止」。
         try { updateThrottle(stats, data, throttle); } catch (_) {}
         try { summarize(stats, isCron); } catch (e) { qlog('异常', '汇总失败：' + errText(e)); }
