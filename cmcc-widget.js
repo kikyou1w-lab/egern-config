@@ -31,8 +31,9 @@ export default async function (ctx) {
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('签到时间 ' + signTime)];
   } else if (isToday) {
-    body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', '#007AFF'),
-      line(d.status || '已签到'), line((d.extra ? d.extra + ' · ' : '') + signTime + ' 签到')];
+    body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', '#007AFF'), line(d.status || '已签到')];
+    String(d.extra||'').split('；').filter(Boolean).slice(0,8).forEach(x=>body.push(line(x)));
+    body.push(line(signTime + ' 签到'));
   } else {
     body = [big('今日未签', '等 ' + signTime, '#FF9500'),
       line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];

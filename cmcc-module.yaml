@@ -1,5 +1,5 @@
 name: "中国移动签到"
-description: "移植自 ZenmoFeiShi/Qx 的中国移动签到圈X脚本 v1.0.1（2026-12-23版）：打开中国移动App进「我的→签到有礼」签到页自动抓CK，每天8:05自动签到+领取任务奖励，CK失效自动刷新（自动登录模板），风控时静默等待，结果弹通知。CK通知只首次弹、重复静默。需要开启解密（MITM）并装好证书。"
+description: "全套功能版20270102a：签到+周三充值日/抢券+AI豆任务/兑换/豆苗+周末拓展+周六/周日抽奖+大转盘+灵犀口令/福利官+游戏中心+福利中心，开关在环境变量填1开0关。移植自 ZenmoFeiShi/Qx 的中国移动签到圈X脚本 v1.0.1（2026-12-23版）：打开中国移动App进「我的→签到有礼」签到页自动抓CK，每天8:05自动签到+领取任务奖励，CK失效自动刷新（自动登录模板），风控时静默等待，结果弹通知。CK通知只首次弹、重复静默。需要开启解密（MITM）并装好证书。"
 author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
 icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a9/fe/f0/a9fef059-ed0e-f7af-9b88-d91e6011c45d/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/512x512bb.jpg"
 compat_arguments:
@@ -16,69 +16,140 @@ env_schema:
     description: "每天几分签到，填 0-59 的数字，默认 5（即 08:05）"
     default_value: "5"
 
+  签到任务:
+    name: 签到任务
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  抓参:
+    name: 抓参
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  周三充值日打卡:
+    name: 周三充值日打卡
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  周末拓展活动:
+    name: 周末拓展活动
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  AI豆任务:
+    name: AI豆任务
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  AI豆兑换话费券:
+    name: AI豆兑换话费券
+    description: "填 1 开、0 关，默认 0"
+    default_value: "0"
+  AI豆苗养成记:
+    name: AI豆苗养成记
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  限时秒杀抢券:
+    name: 限时秒杀抢券
+    description: "填 1 开、0 关，默认 0"
+    default_value: "0"
+  周六抽奖:
+    name: 周六抽奖
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  周日抽奖:
+    name: 周日抽奖
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  周三抢券:
+    name: 周三抢券
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  天天大转盘:
+    name: 天天大转盘
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  灵犀口令抢券:
+    name: 灵犀口令抢券
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  灵犀福利官:
+    name: 灵犀福利官
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  周六游戏中心抽奖:
+    name: 周六游戏中心抽奖
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  福利中心活动:
+    name: 福利中心活动
+    description: "填 1 开、0 关，默认 1"
+    default_value: "1"
+  灵犀口令:
+    name: 灵犀口令
+    description: "灵犀当日口令（可选，不填脚本只报选项等确认）"
+    default_value: ""
 
 mitm:
   hostnames:
     - "wx.10086.cn"
     - "client.app.coc.10086.cn"
+    - "dev.coc.10086.cn"
+    - "touch.10086.cn"
+    - "h.app.coc.10086.cn"
 
 scriptings:
   - http_request:
       name: "中国移动抓CK-活动"
       match: "^https://wx\\.10086\\.cn/qwhdhub/api/mark/"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
       body_required: false
       timeout: 10
       update_interval: 600
   - http_response:
       name: "中国移动抓CK-活动页"
       match: "^https://wx\\.10086\\.cn/qwhdhub/qwhdmark/"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
       body_required: false
       timeout: 10
       update_interval: 600
   - http_request:
       name: "中国移动抓CK-App登录"
       match: "^https://wx\\.10086\\.cn/qwhdsso/appTokenLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
       body_required: true
       timeout: 10
       update_interval: 600
   - http_response:
       name: "中国移动抓CK-App登录响应"
       match: "^https://wx\\.10086\\.cn/qwhdsso/appTokenLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
       body_required: true
       timeout: 10
       update_interval: 600
   - http_request:
       name: "中国移动抓CK-自动登录模板"
       match: "^https://client\\.app\\.coc\\.10086\\.cn/biz-orange/LN/.+autoLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
       body_required: true
       timeout: 10
       update_interval: 600
   - http_response:
       name: "中国移动抓CK-自动登录响应"
       match: "^https://client\\.app\\.coc\\.10086\\.cn/biz-orange/LN/.+autoLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
       body_required: true
       timeout: 10
       update_interval: 600
   - schedule:
       name: "中国移动签到"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
-      timeout: 150
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
+      timeout: 300
       update_interval: 600
   - generic:
       name: "中国移动签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270101b"
-      timeout: 150
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102a"
+      timeout: 300
       update_interval: 600
   - generic:
       name: "中国移动今日签到"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-widget.js?v=20270101b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-widget.js?v=20270102a"
       timeout: 20
       update_interval: 600
 
