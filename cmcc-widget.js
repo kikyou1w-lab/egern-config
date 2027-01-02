@@ -1,4 +1,4 @@
-// 中国移动小组件 v20270102e：照爱奇艺干净版式重做，每10分钟刷新
+// 中国移动小组件 v20270102f：照爱奇艺干净版式重做，每10分钟刷新
 // 总行数封顶防标题被切：标题/分隔/大字/明细≤3/页脚，明细短句两列对齐
 export default async function (ctx) {
   const z = n => String(n).padStart(2, '0');
@@ -30,8 +30,13 @@ export default async function (ctx) {
     val = val.split(/[；;，,（(]/)[0].trim();
     const kw = val.match(/今日已签到|已签到|已打卡|已完成|成功|未中奖|中[^，。；]{0,8}奖|阳光值\s*\d+|余额\s*\d+|失败|跳过|待办\s*\d+\s*个|完成\s*\d+\s*个/);
     if (kw) val = kw[0];
-    if (!name) { name = cut(val, 8); val = ''; }
-    return { name: cut(name, 9), val: cut(val, 14) };
+    if (!name) {
+      const m = s.match(/^([^：:\[【（(\s]{2,10})/);
+      name = m ? m[1] : cut(s, 8);
+      if (val === name || !kw) val = kw ? kw[0] : '';
+    }
+    // 名称不截断成残片：已知长名整名保留，超长才省略
+    return { name: cut(name, 10), val: cut(val, 14) };
   };
   const detailRow = raw => {
     const p = short(raw);

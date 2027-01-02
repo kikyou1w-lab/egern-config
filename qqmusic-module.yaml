@@ -25,24 +25,24 @@ scriptings:
   - http_request:
       name: "QQ音乐抓CK"
       match: "^https://u6\\.y\\.qq\\.com/cgi-bin/musics\\.fcg\\?(?:[^&]*&)*_webcgikey=GetSignInSummary(?:_[A-Za-z0-9_]+)?(?:&|$)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20270102g"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20270102h"
       body_required: true
       timeout: 10
       update_interval: 600
   - schedule:
       name: "QQ音乐全部任务"
       cron: "*/5 * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20270102g"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20270102h"
       timeout: 120
       update_interval: 600
   - generic:
       name: "QQ音乐全部任务-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20270102g"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-egern.js?v=20270102h"
       timeout: 120
       update_interval: 600
   - generic:
       name: "QQ音乐今日获得"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-widget.js?v=20270102g"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-widget.js?v=20270102h"
       timeout: 20
       update_interval: 600
 

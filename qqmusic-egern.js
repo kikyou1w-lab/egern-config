@@ -764,7 +764,7 @@ function qqSaveDaily(stats){
   const bal=(stats.balance!==null&&stats.balance!==undefined)?stats.balance:(prev&&prev.balance!==undefined?prev.balance:null);
   // 真实签到状态：本轮签到成功/已签，或今天早些轮次已确认签到，才算已签；
   // 只是今天跑过/写过记录（心跳、签到失败）不算，小组件不许假已签到。
-  const signed=!!(stats.signedToday||(sameDay&&prev.signed===true)||(stats.daily||[]).some(x=>/签到成功|今日已签到/.test(x)));
+  const signed=!!(stats.signedToday||(sameDay&&(prev.signed===true||/签到成功|今日已签到/.test(prev.status||'')))||(stats.daily||[]).some(x=>/签到成功|今日已签到/.test(x)));
   CTX.storage.setJSON('qqmusic_egern_daily_v1',{date:today,signed:signed,
     gain:'+'+coins+' 金币'+(gifts.length?' · '+gifts.join('、'):''),
     status:stats.daily&&stats.daily.length?stats.daily.join('；'):(signed?'今日已签到':'今日未签到'),
