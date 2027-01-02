@@ -1,4 +1,4 @@
-// QQ音乐小组件（medium 宽幅，探针同款整宽白卡）— Egern generic 脚本，每10分钟刷新（20270102d 统一整宽白卡左对齐版式）
+// QQ音乐小组件（medium 宽幅，探针同款整宽白卡）— Egern generic 脚本，每10分钟刷新（20270102g 按真实签到状态显示，不假已签到）
 // 数据来自 qqmusic-egern.js 写入的 storage（qqmusic_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 // 布局照 proxyhub-probe-widget-v8.js：根 padding 10、cards 为 row、leftCard flex:1 整宽。
 export default async function (ctx) {
@@ -11,6 +11,9 @@ export default async function (ctx) {
   const t = new Date(); const z = n => String(n).padStart(2, '0');
   const today = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}`;
   const isToday = d && d.date === today;
+  // 真实签到状态：daily 带 signed 才算已签；旧记录无 signed 时只认状态文案，
+  // 今天写过记录（心跳/签到失败）不等于已签到。
+  const signed = !!(isToday && (d.signed === true || (d.signed === undefined && /签到成功|今日已签到/.test(d.status || ''))));
   const envH = parseInt(ctx.env && ctx.env['签到小时'], 10);
   const envM = parseInt(ctx.env && ctx.env['签到分钟'], 10);
   const signTime = (envH >= 0 && envH <= 23 && envM >= 0 && envM <= 59)
@@ -22,7 +25,7 @@ export default async function (ctx) {
     { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5, backgroundColor: '#34C759', children: [{ type: 'spacer' }] },
     { type: 'text', text: 'QQ音乐', font: { size: 16, weight: 'bold' }, textColor: '#1C1C1E', textAlign: 'left', maxLines: 1 },
     { type: 'spacer' },
-    { type: 'stack', direction: 'row', alignItems: 'center', padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: '#F2F2F7', children: [{ type: 'text', text: (isToday ? '● 已签到' : '● 未签到') + ' ' + today.slice(5), font: { size: 13, weight: 'bold' }, textColor: isToday ? '#34C759' : '#FF9500', maxLines: 1 }] },
+    { type: 'stack', direction: 'row', alignItems: 'center', padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: '#F2F2F7', children: [{ type: 'text', text: (signed ? '● 已签到' : '● 未签到') + ' ' + today.slice(5), font: { size: 13, weight: 'bold' }, textColor: signed ? '#34C759' : '#FF9500', maxLines: 1 }] },
   ] };
 
   const _txt = (text, size, weight, color) => ({ type: 'text', text: String(text == null ? '' : text),
@@ -56,9 +59,13 @@ export default async function (ctx) {
     body = [big('今日获得 · ' + today.slice(5), '未签到', '#FF9500'),
       line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'),
       line('签到时间 ' + signTime)];
-  } else if (isToday) {
+  } else if (isToday && signed) {
     body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', '#31C27C'),
       line(d.status || '已签到'),
+      line((d.extra ? d.extra + ' · ' : '') + signTime + ' 签到')];
+  } else if (isToday) {
+    body = [big('今日未签 · ' + today.slice(5), gain || '未签到', '#FF9500'),
+      line(d.status || '今日未签到'),
       line((d.extra ? d.extra + ' · ' : '') + signTime + ' 签到')];
   } else {
     body = [big('今日未签 · ' + today.slice(5), '等 ' + signTime, '#FF9500'),
@@ -83,11 +90,11 @@ export default async function (ctx) {
 
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',
-      text: isToday ? (gain || '已签') : '未签', font: { size: 'caption1', weight: 'bold' } }] };
+      text: signed ? (gain || '已签') : '未签', font: { size: 'caption1', weight: 'bold' } }] };
   }
   if (ctx.widgetFamily === 'accessoryRectangular' || ctx.widgetFamily === 'accessoryInline') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',
-      text: 'QQ音乐 ' + (isToday ? '今日获得 ' + (gain || '已签到') : '今日未签'),
+      text: 'QQ音乐 ' + (signed ? '今日获得 ' + (gain || '已签到') : '今日未签'),
       font: { size: 'headline', weight: 'semibold' } }] };
   }
   return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter,

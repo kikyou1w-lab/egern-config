@@ -491,17 +491,18 @@ async function redPacketRain(data, stats, isCron) {
     if (slot !== 'manual' && state.slots.includes(slot)) { qlog('跳过', '红包雨 ' + slot + ' 点时段本日已跑'); return; }
     // 预算不够就不标记时段，留到同小时下一轮（每5分钟）再查，不丢时段也不硬挤。
     if (remaining() < 8000) { qlog('红包雨', '本轮预算不足，未标记时段，下轮再查'); stats.rainDeferred = true; return; }
-    if (slot !== 'manual') {
-        state.slots.push(slot);
-        if (write(QRAIN, state) === false) { rainFail(stats, '时段记录保存失败，本时段未领取', isCron); return; }
-    }
     stats.rainChecked = true;
     const opts = { ct: 1, cv: 200605, mesh: 'DevopsCoinCenter3' };
     const rainReq = (method, param) => ({ module: 'music.actCenter.RedPacketRainSvr', method: method, param: param });
     let stateRes;
     try { stateRes = await appPost(data, 'Raining', rainReq('Raining', { RainKey: RAIN_KEY }), opts); }
-    catch (e) { qlog('红包雨', '状态查询失败，本时段静默跳过：' + errText(e)); return; }
-    if (!rainSucceeded(stateRes)) { qlog('红包雨', '当前不可领（状态接口未成功），静默跳过'); return; }
+    catch (e) { qlog('红包雨', '状态查询失败，未标记时段，下轮重试：' + errText(e)); return; }
+    if (!rainSucceeded(stateRes)) { qlog('红包雨', '状态接口未成功，未标记时段，下轮重试'); return; }
+    // 查成功才标记时段作废：查失败（网络/接口未成功）不标记，同小时下轮（5分钟）再查。
+    if (slot !== 'manual') {
+        state.slots.push(slot);
+        if (write(QRAIN, state) === false) { rainFail(stats, '时段记录保存失败，本时段未领取', isCron); return; }
+    }
     const rest = rainRestChance(stateRes.req_0 && stateRes.req_0.data);
     if (rest <= 0) { qlog('红包雨', '当前无可领次数，静默跳过'); return; }
     let completed = 0, coins = 0, failMsg = '';
@@ -761,9 +762,12 @@ function qqSaveDaily(stats){
   const gifts=[...(sameDay&&Array.isArray(prev.gifts)?prev.gifts:[]),...(stats.gifts||[])].slice(-6);
   // 余额必留：本轮查到用本轮，查不到保留上轮余额并标明，小组件不空白。
   const bal=(stats.balance!==null&&stats.balance!==undefined)?stats.balance:(prev&&prev.balance!==undefined?prev.balance:null);
-  CTX.storage.setJSON('qqmusic_egern_daily_v1',{date:today,
+  // 真实签到状态：本轮签到成功/已签，或今天早些轮次已确认签到，才算已签；
+  // 只是今天跑过/写过记录（心跳、签到失败）不算，小组件不许假已签到。
+  const signed=!!(stats.signedToday||(sameDay&&prev.signed===true)||(stats.daily||[]).some(x=>/签到成功|今日已签到/.test(x)));
+  CTX.storage.setJSON('qqmusic_egern_daily_v1',{date:today,signed:signed,
     gain:'+'+coins+' 金币'+(gifts.length?' · '+gifts.join('、'):''),
-    status:stats.daily&&stats.daily.length?stats.daily.join('；'):'今日任务已跑',
+    status:stats.daily&&stats.daily.length?stats.daily.join('；'):(signed?'今日已签到':'今日未签到'),
     extra:(bal!==null&&bal!==undefined?'余额 '+bal+((stats.balance===null||stats.balance===undefined)?'（上轮）':''):'余额未查到'),
     balance:bal,coins:coins,gifts:gifts,signTime:z(st.h)+':'+z(st.m),
     lastRunAt:`${z(t.getHours())}:${z(t.getMinutes())}`,
@@ -775,7 +779,8 @@ function qqHeartbeat(){
   try{const t=new Date();const z=n=>String(n).padStart(2,'0');
   let prev=null;try{prev=CTX.storage.getJSON('qqmusic_egern_daily_v1');}catch(e){}
   const today=`${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
-  const base=(prev&&typeof prev==='object')?prev:{date:today,gain:'',status:'',extra:'',coins:0,gifts:[]};
+  const base=(prev&&typeof prev==='object')?prev:{date:today,signed:false,gain:'',status:'今日未签到',extra:'',coins:0,gifts:[]};
+  if(base.date===today&&base.signed===undefined)base.signed=/签到成功|今日已签到/.test(base.status||'');
   base.lastRunAt=`${z(t.getHours())}:${z(t.getMinutes())}`;
   CTX.storage.setJSON('qqmusic_egern_daily_v1',base);}catch(e){}
 }
@@ -826,7 +831,9 @@ function summarize(stats, isCron) {
     qlog('汇总',parts.join(' ｜ ')); qqSaveDaily(stats);
     // 金币到账/抽奖/签到结果/手动运行：照常弹。纯异常/待核实/留待下轮这类
     // 每5分钟会重复的，同签名30分钟只弹一次防刷屏（小组件上面已照记）。
-    const arrival = stats.paid.size || stats.draws || stats.rain || stats.daily.some(x=>/签到成功|今日已签到/.test(x)); // 去掉stats.first:签到失败时first恒真,每5分钟刷屏;失败走下方异常节流
+    // +0 不弹：只有金币真到账（>0）才弹到账通知；签到成功但 +0、抽奖/红包雨
+    // 无金额回执都只记小组件不弹。手动运行照常弹（下面 !isCron），异常走节流。
+    const arrival = stats.coins > 0;
     const noisy = stats.issues.length || stats.unknown.size || stats.reconciled || stats.later;
     if (arrival || !isCron) {
         notify3('QQ音乐 · ' + VERSION, parts[0], parts.slice(1).join('\n'));
@@ -868,21 +875,32 @@ async function execute(data, stats, isCron) {
         await pause('本轮启动');
         guard(data);
         // 先用已存 CK 签到，成功/已签不续期（老板定，降低风控）；凭证失效才续期重试一次
+        // CK 刷新触发放宽：先用已存 CK 签到，成功/已签不续期（老板定，降风控）；
+        // 签到接口只要不是网络/预算/锁类失败（泛化返回码、状态异常、鉴权类都算
+        // 疑似凭证失效），就自动续期重试一次。每天最多续期一次防风控。
+        const tryRefresh = async () => {
+            if (stats.refreshed || today(data.last_refresh_day) || !data.refresh_key) return false;
+            stats.refreshed = true;
+            const renew = await refreshKey(data);
+            if (!renew.ok) return false;
+            storeDay(data,'last_refresh_day');
+            return true;
+        };
+        const authLike = e => !(e && (e.kind === 'network' || e.kind === 'later' || e.kind === 'stop' || e.kind === 'login'));
         if (stats.first) {
             try {
                 stats.daily.push(await dailySign(data));
+                stats.signedToday = true;
                 storeDay(data,'last_daily');
             } catch (e) {
                 if (e && e.kind === 'login') throw e;
-                const authBad = /登录|失效|过期|401|403|auth|token/i.test(errText(e));
-                if (!authBad) problemAt(stats,'签到',e);
+                if (!authLike(e)) problemAt(stats,'签到',e);
                 else {
                     try {
-                        const renew = await refreshKey(data);
-                        if (!renew.ok) stats.daily.push('CK 已失效，自动续期也失败，请重开 QQ音乐进入金币签到页一次重新抓 CK');
+                        if (!(await tryRefresh())) stats.daily.push('CK 已失效，自动续期也失败，请重开 QQ音乐进入金币签到页一次重新抓 CK');
                         else {
-                            storeDay(data,'last_refresh_day');
                             stats.daily.push(await dailySign(data));
+                            stats.signedToday = true;
                             storeDay(data,'last_daily');
                         }
                     } catch (e2) { problemAt(stats,'续期重试',e2); }
@@ -895,6 +913,19 @@ async function execute(data, stats, isCron) {
         catch (e) { problemAt(stats,'红包雨',e); }
         try { await completeAllTasks(data,stats); }
         catch (e) { problemAt(stats,'任务列表',e); }
+        // 今天已签过、签到步被跳过时 CK 中途失效以前没人续期：任务步出现疑似
+        // 凭证失效（非网络类异常）也触发续期，续上后补跑一次签到确认状态。
+        if (!stats.refreshed && !today(data.last_refresh_day) && data.refresh_key
+            && stats.issues.some(x=>/登录|失效|过期|401|403|auth|token|musickey|鉴权|凭证|接口返回|签到查询失败|签到状态异常/i.test(x))) {
+            try {
+                if (await tryRefresh()) {
+                    qlog('续期','任务步疑似凭证失效，已自动续期');
+                    stats.daily.push(await dailySign(data));
+                    stats.signedToday = true;
+                    storeDay(data,'last_daily');
+                }
+            } catch (e) { problemAt(stats,'续期后签到',e); }
+        }
         if (!today(data.lottery_daily)) {
             try { await lottery(data,stats); }
             catch (e) { problemAt(stats,'抽奖',e); }
@@ -921,7 +952,7 @@ async function run(isCron) {
     qqHeartbeat();
     let prevBalance = null;
     try { const prevDaily = CTX.storage.getJSON('qqmusic_egern_daily_v1'); if (prevDaily && prevDaily.balance !== undefined) prevBalance = prevDaily.balance; } catch (_) {}
-    const newStats = () => ({first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,prevBalance:prevBalance,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false,partial:[]});
+    const newStats = () => ({first:!today(data.last_daily),daily:[],tasks:new Map(),tried:new Set(),paid:new Set(),unknown:new Set(),coins:0,noAmount:0,draws:0,gifts:[],issues:[],reconciled:0,balance:null,prevBalance:prevBalance,later:'',rain:0,rainCoins:0,rainChecked:false,rainDeferred:false,partial:[],signedToday:today(data.last_daily),refreshed:false});
     let stats = newStats();
     try {
         try { await execute(data, stats, isCron); }

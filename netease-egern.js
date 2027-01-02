@@ -6,10 +6,10 @@
 // MaYIHEI/paperclip netease.js，MIT），每请求 6 秒硬限时含读正文、直连绕代理，
 // 整轮 70 秒截止、75 秒硬收尾，模块 timeout 90 在最外层。任何一步挂住都只丢
 // 那一步，核心签到先跑先落盘，绝不等到平台强杀。
-// 标记：通知标题带「独立版 v20270102c」，日志 [netease-standalone] v20270102c。
+// 标记：通知标题带「独立版 v20270102d」，日志 [netease-standalone] v20270102d。
 // CK：打开网易云进云贝中心自动抓 MUSIC_U；也会读合集旧存 netease_cookie。
 // 抓到不再重复抓（同 token 跳过），失效才提示重抓。无刷新接口，如实标重抓。
-const VER = "v20270102c";
+const VER = "v20270102d";
 const NAME = "网易云独立版 " + VER;
 const ACC_KEY = "netease_egern_accounts_v1";
 const LEGACY_KEY = "netease_cookie";       // 合集版旧存，兼容读
@@ -36,7 +36,7 @@ function hdr(h, n) {
   return "";
 }
 function sGet(S, key) { try { const o = S.ctx.storage.getJSON(key); return o && typeof o === "object" ? o : null; } catch (e) { return null; } }
-function sSet(S, key, val) { try { S.ctx.storage.setJSON(key, val); } catch (e) {} }
+function sSet(S, key, val) { if (S.aborted) return; try { S.ctx.storage.setJSON(key, val); } catch (e) {} } // 硬超时后不再写数据
 function notify(S, title, body) { try { S.ctx.notify({ title: title, body: body || "", sound: true, duration: 8 }); } catch (e) {} }
 function finish(S, title, body) { if (S.finished) return false; S.finished = true; notify(S, title, body); return true; }
 function left(S) { return S.deadline - Date.now(); }
@@ -66,13 +66,14 @@ function loadAccounts(S) {
   return (list || []).filter(a => a && a.token);
 }
 function saveAccounts(S, list) {
+  if (S.aborted) return;
   sSet(S, ACC_KEY, list);
   try { S.ctx.storage.set(LEGACY_KEY, JSON.stringify(list)); } catch (e) {}
 }
 
 // eapi 请求：加密同上游，6 秒硬限时（含读正文）、直连；失败返回 null 不抛
 async function api(S, cookie, path, data) {
-  if (left(S) < 1500) return null;
+  if (S.aborted || left(S) < 1500) return null;
   const text = JSON.stringify(data || {});
   const plain = path + "-36cd479b6b5-" + text + "-36cd479b6b5-" + md5Hex("nobody" + path + "use" + text + "md5forencrypt");
   const body = "params=" + aesEcbHex(plain, EAPI_KEY);
@@ -214,19 +215,27 @@ async function doReserve(S, cookie) {
 
 // 每步落盘：被杀也留得下已完成步；同时写合集汇总看的 netease_status
 function checkpoint(S, lines, gain, balance) {
+  if (S.aborted) return; // 硬超时收尾后迟到的步不许再写 daily/status
   if (S.baseGain == null) {
     const daily = sGet(S, DAILY_KEY) || {};
     S.baseGain = daily.date === today() ? (daily.gain || 0) : 0;
     S.baseBalance = daily.date === today() ? (daily.balance != null ? daily.balance : null) : null;
   }
+  // daily 带真实签到状态：云贝签到步成功/今日已签（或今天早些轮次已签）才算已签，
+  // 只是今天跑过/落过盘不算，小组件按 signed 显示不假已签到。
+  const prevDaily = sGet(S, DAILY_KEY) || {};
+  const signed = lines.some(l => /云贝签到:(\+|今日已签)/.test(String(l)))
+    || (prevDaily.date === today() && prevDaily.signed === true);
+  const signFailed = lines.some(l => /云贝签到:/.test(String(l)) && /❌|失败|无响应/.test(String(l)));
   sSet(S, DAILY_KEY, {
-    date: today(), ver: 1, gain: S.baseGain + (S.countedGain || 0),
+    date: today(), ver: 1, signed: signed, status: signed ? "signed" : (signFailed ? "failed" : "pending"),
+    gain: S.baseGain + (S.countedGain || 0),
     balance: balance != null ? balance : S.baseBalance,
     lastRun: nowHM(), lines: lines.slice(-9),
   });
   try {
-    S.ctx.storage.set(STATUS_KEY, JSON.stringify({
-      v: 1, t: Date.now(), name: "网易云", s: "ok",
+    if (!S.aborted) S.ctx.storage.set(STATUS_KEY, JSON.stringify({
+      v: 1, t: Date.now(), name: "网易云", s: signed ? "ok" : "fail",
       msg: ("独立版" + VER + " 进行中 +" + gain + "云贝").slice(0, 100),
       asset: balance != null ? "云贝 " + balance : undefined,
     }));
@@ -262,7 +271,7 @@ async function runAccount(S, a) {
     if (r.undone) undone.push.apply(undone, r.undone);
     S.countedGain = (S.prevGain || 0) + gain;
     checkpoint(S, lines, S.countedGain, null);
-    if (S.finished) break;
+    if (S.finished || S.aborted) break;
   }
   let balance = null;
   if (left(S) > 8000) {
@@ -270,7 +279,7 @@ async function runAccount(S, a) {
     if (home && home.data && home.data.yunbeiBalance != null) balance = home.data.yunbeiBalance;
   }
   if (balance != null) lines.push("云贝余额 " + balance);
-  return { s: "ok", uid: uid, name: (acc.profile && acc.profile.nickname) || a.name || "", lines: lines, gain: gain, balance: balance, preBalance: preBalance, undone: undone };
+  return { s: "ok", signed: lines.some(l => /云贝签到:(\+|今日已签)/.test(String(l))), uid: uid, name: (acc.profile && acc.profile.nickname) || a.name || "", lines: lines, gain: gain, balance: balance, preBalance: preBalance, undone: undone };
 }
 
 async function run(S) {
@@ -280,7 +289,7 @@ async function run(S) {
     return "no_ck";
   }
   // 单账号顺序跑（多账号也顺序，整轮预算封顶，不叠跑）
-  let totalGain = 0, lastBalance = null, firstPreBalance = null, allLines = [], anyOk = false, anyCookie = false;
+  let totalGain = 0, lastBalance = null, firstPreBalance = null, allLines = [], anyOk = false, anyCookie = false, anySigned = false;
   const prevDaily = sGet(S, DAILY_KEY) || {};
   for (const a of list) {
     if (left(S) < 10000 && anyOk) break;
@@ -292,9 +301,11 @@ async function run(S) {
     if (r.balance != null) lastBalance = r.balance;
     if (firstPreBalance == null && r.preBalance != null) firstPreBalance = r.preBalance;
     if (r.s === "ok") anyOk = true;
+    if (r.signed) anySigned = true;
     if (r.s === "cookie") anyCookie = true;
-    if (S.finished) return "aborted";
+    if (S.finished || S.aborted) return "aborted";
   }
+  if (S.aborted) return "aborted"; // 硬超时后不再对账/落盘/写状态
   // 余额对账防重复累加: 本轮计入今日的云贝不超过余额实际涨幅。
   // 红包雨按最高档估算/任务重复计数等虚增, 在这里砍掉; 余额没涨就不累加。
   let creditedGain = totalGain;
@@ -311,14 +322,15 @@ async function run(S) {
   const todayGain = (daily.date === today() ? (daily.gain || 0) : 0);
   const secs = Math.round((Date.now() - S.startTs) / 1000);
   const head = anyOk
-    ? (creditedGain > 0 ? "本轮 +" + creditedGain + " 云贝 · 今日累计 +" + todayGain : "今日已签 · 今日累计 +" + todayGain)
+    ? (creditedGain > 0 ? "本轮 +" + creditedGain + " 云贝 · 今日累计 +" + todayGain
+      : (anySigned || daily.signed === true ? "今日已签 · 今日累计 +" + todayGain : "今日未签成 · 今日累计 +" + todayGain))
     : (anyCookie ? "登录已失效" : "本轮没跑成");
   finish(S, NAME + " " + head,
     allLines.join("\n") + "\n独立版 " + VER + " · 用时 " + secs + " 秒 · " + nowHM());
   try {
-    S.ctx.storage.set(STATUS_KEY, JSON.stringify({
+    if (!S.aborted) S.ctx.storage.set(STATUS_KEY, JSON.stringify({
       v: 1, t: Date.now(), name: "网易云",
-      s: anyOk ? "ok" : (anyCookie ? "cookie" : "fail"),
+      s: anyOk && (anySigned || daily.signed === true) ? "ok" : (anyCookie ? "cookie" : "fail"),
       msg: ("独立版" + VER + " 今日 +" + todayGain + "云贝").slice(0, 100),
       asset: lastBalance != null ? "云贝 " + lastBalance : undefined,
       gain: todayGain,
@@ -356,9 +368,18 @@ export default async function (ctx) {
       if (em >= 0 && em <= 59) m0 = em;
     } catch (e) {}
     const n = new Date();
-    const slots = [h0, 13, 17, 21, 23];
-    if (n.getMinutes() !== m0 || slots.indexOf(n.getHours()) < 0) return undefined;
-    const slotKey = today() + " " + z2(n.getHours()) + ":" + z2(m0);
+    const slots = Array.from(new Set([h0, 13, 17, 21, 23]));
+    // 槽位错过 1-30 分钟补跑：找最近一个已到点且迟到不超过30分钟的槽位
+    // （含跨午夜的昨槽），同槽只跑一次，超过30分钟不补等下一槽。
+    let slotDate = null;
+    for (const off of [0, -1]) for (const h of slots) {
+      const cand = new Date(n.getFullYear(), n.getMonth(), n.getDate() + off, h, m0, 0, 0);
+      const lateMs = n.getTime() - cand.getTime();
+      if (lateMs >= 0 && lateMs <= 30 * 60 * 1000 && (!slotDate || cand > slotDate)) slotDate = cand;
+    }
+    if (!slotDate) return undefined;
+    const slotKey = slotDate.getFullYear() + "-" + z2(slotDate.getMonth() + 1) + "-" + z2(slotDate.getDate())
+      + " " + z2(slotDate.getHours()) + ":" + z2(m0);
     try {
       if (ctx.storage.get("netease_egern_last_slot") === slotKey) return undefined;
       ctx.storage.set("netease_egern_last_slot", slotKey);
@@ -367,6 +388,7 @@ export default async function (ctx) {
   try {
     await withTimeout(run(S), HARD_MS, "整体执行");
   } catch (e) {
+    S.aborted = true; // 硬超时：迟到的异步步之后不许再写任何数据
     finish(S, NAME + " 已自动收尾", "本轮超时已收尾不挂死，下个时段自动再跑\n独立版 " + VER + " · " + nowHM());
   }
   return undefined;
