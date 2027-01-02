@@ -194,7 +194,7 @@ async function levelRight(S,st,level){
       mergeSetCookie(S,st,r.setCookie);
       const code=r.json&&r.json.code;
       if(code==="A00000"){m.redDone=true;m.redAt=today();parts.push("等级权益：本月 VIP 红包已领（赠好友用，在会员资产里）");}
-      else if(code==="B000205"){m.redDone=true;m.redAt=today();} // 本月已领，静默
+      else if(code==="B000205"){m.redDone=true;m.redAt=today();parts.push("等级权益：本月 VIP 红包已领（服务端确认，在会员资产里）");} // 本月已领也报一行(只报一次,redDone后静默),2027-01-02老板没看到月领结果
       else failed="VIP红包 "+(code||("HTTP "+r.status))+" "+((r.json&&r.json.msg)||"");
     }catch(e){if(S.finished)return{txt:""};failed="VIP红包 "+((e&&e.message)||"请求失败");}
   }
