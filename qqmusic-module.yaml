@@ -42,7 +42,7 @@ scriptings:
       update_interval: 600
   - generic:
       name: "QQ音乐今日获得"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-widget.js?v=20270101c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/qqmusic-widget.js?v=20270102d"
       timeout: 20
       update_interval: 600
 

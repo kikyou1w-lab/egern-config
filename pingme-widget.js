@@ -1,4 +1,4 @@
-// PingMe今日奖励小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新
+// PingMe今日奖励小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新（20270102d 统一整宽白卡左对齐版式）
 // 数据来自 pingme-egern.js 写入的 storage（pingme_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 export default async function (ctx) {
   const KEY = 'pingme_egern_daily_v1';
@@ -14,21 +14,40 @@ export default async function (ctx) {
   const signedToday = isToday && (d.checkinState === 'done' || d.checkinState === 'already' || Number(d.total) > 0 || !(Number(d.ver) >= 2));
   const head = { type: 'stack', direction: 'row', alignItems: 'center', gap: 8, children: [
     { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5, backgroundColor: '#34C759', children: [{ type: 'spacer' }] },
-    { type: 'text', text: 'PingMe', font: { size: 16, weight: 'bold' }, textColor: '#1C1C1E', maxLines: 1 },
+    { type: 'text', text: 'PingMe', font: { size: 16, weight: 'bold' }, textColor: '#1C1C1E', textAlign: 'left', maxLines: 1 },
     { type: 'spacer' },
-    { type: 'stack', direction: 'row', alignItems: 'center', padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: '#FFFFFF', children: [{ type: 'text', text: (signedToday ? '● 已签到' : (isToday ? '● 已运行' : '● 未签到')) + ' ' + today.slice(5), font: { size: 13, weight: 'bold' }, textColor: signedToday ? '#34C759' : '#FF9500', maxLines: 1 }] },
+    { type: 'stack', direction: 'row', alignItems: 'center', padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: '#F2F2F7', children: [{ type: 'text', text: (signedToday ? '● 已签到' : (isToday ? '● 已运行' : '● 未签到')) + ' ' + today.slice(5), font: { size: 13, weight: 'bold' }, textColor: signedToday ? '#34C759' : '#FF9500', maxLines: 1 }] },
   ] };
-  const big = (label, value, color) => ({ type: 'stack', direction: 'column', gap: 2, children: [
-    { type: 'text', text: label, font: { size: 12, weight: 'semibold' }, textColor: '#8E8E93', maxLines: 1 },
-    { type: 'text', text: value, font: { size: 26, weight: 'bold' }, textColor: color, maxLines: 1, minScale: 0.7 },
-  ] });
-  const line = text => ({ type: 'text', text, font: { size: 14, weight: 'semibold' },
-    textColor: '#1C1C1E', textAlign: 'left', maxLines: 1, minScale: 0.8 });
+  const _txt = (text, size, weight, color) => ({ type: 'text', text: String(text == null ? '' : text),
+    font: { size: size, weight: weight }, textColor: color, textAlign: 'left', maxLines: 1, minScale: 0.7 });
+  const _row = (left, right) => ({ type: 'stack', direction: 'row', alignItems: 'center', gap: 6,
+    children: right ? [left, { type: 'spacer' }, right] : [left, { type: 'spacer' }] });
+  const _divider = { type: 'stack', direction: 'row', height: 1, backgroundColor: '#E5E5EA',
+    children: [{ type: 'spacer' }] };
+  // 今日获得大字行：标签左、大字右，整行 row+spacer 撑满（旧 column 子项缩宽居中致左边空白偏右）
+  const big = (label, value, color) => _row(_txt(label, 12, 'semibold', '#8E8E93'),
+    _txt(value, 22, 'bold', color || '#1C1C1E'));
+  const line = (text, maxLines) => {
+    let s = String(text == null ? '' : text).trim();
+    // 去重复前缀「周三抢券：周三抢券：…」
+    const dup = s.match(/^([^：:]{2,12})[：:]\s*\1[：:]?\s*/);
+    if (dup) s = s.slice(dup[0].length) ? dup[1] + '：' + s.slice(dup[0].length) : dup[1];
+    if (/^(刷新时间|上轮运行)/.test(s)) return _row(_txt(s, 11, 'semibold', '#AEAEB2'));
+    let i = s.search(/[：:]/); if (i > 0 && /\d/.test(s[i-1]) && /\d/.test(s[i+1] || '')) i = -1;
+    if (i > 0 && i <= 12) {
+      const name = s.slice(0, i).trim(), val = s.slice(i + 1).trim();
+      const ok = /成功|已签|已完成|已打卡|已领|完成|中奖|\+\d/.test(val) && !/没|未|失败|未中/.test(val);
+      const bad = /失败|失效|待重抓|错误/.test(val);
+      return _row(_txt(name, 13, 'semibold', '#1C1C1E'),
+        _txt(val, 13, 'semibold', ok ? '#34C759' : (bad ? '#FF3B30' : '#48484A')));
+    }
+    return _row(_txt(s, 13, 'semibold', '#1C1C1E'));
+  };
   // 照探针 proxyhub-probe-widget-v8：cards 横排 + leftCard flex:1 横向撑满整宽。
   // 原来白卡直接放在纵向根里、flex:1 只撑高度，宽度按内容收缩，才半宽靠左。
   const leftCard = lines => ({ type: 'stack', direction: 'column', flex: 1, gap: 6, alignItems: 'start',
     padding: [12, 14, 12, 14], borderRadius: 20, backgroundColor: '#FFFFFF',
-    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, children: lines });
+    shadowColor: '#00000014', shadowRadius: 6, shadowOffset: { x: 0, y: 2 }, children: [head, _divider, ...lines] });
   let body;
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('窗口 06:20 起随机3次')];
@@ -75,5 +94,5 @@ export default async function (ctx) {
   const cards = { type: 'stack', direction: 'row', gap: 8, alignItems: 'center',
     children: [leftCard(body)] };
   return { type: 'widget', backgroundColor: '#F2F2F7', refreshAfter, padding: 10, gap: 8,
-    children: [head, cards] };
+    children: [cards] };
 }
