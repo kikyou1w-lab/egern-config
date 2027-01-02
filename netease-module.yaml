@@ -41,7 +41,7 @@ scriptings:
       update_interval: 600
   - generic:
       name: "网易云今日"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-widget.js?v=20270102a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-widget.js?v=20270102b"
       timeout: 20
       update_interval: 600
 
