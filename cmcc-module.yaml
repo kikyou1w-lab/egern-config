@@ -149,7 +149,7 @@ scriptings:
       update_interval: 600
   - generic:
       name: "中国移动今日签到"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-widget.js?v=20270102d"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-widget.js?v=20270102e"
       timeout: 20
       update_interval: 600
 
