@@ -481,7 +481,7 @@ scriptings:
       cron: "5 9,13,17,21,23 * * *"
       script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/paperclip-egern.js?v=20270102i"
       timeout: 240
-      update_interval: 60
+      update_interval: 600
   - schedule:
       name: "微博超话签到"
       cron: "0 8 * * *"
@@ -709,7 +709,7 @@ scriptings:
       name: "网易云签到·手动"
       script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/paperclip-egern.js?v=20270102i"
       timeout: 240
-      update_interval: 60
+      update_interval: 600
   - generic:
       name: "微博超话签到·手动"
       script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/paperclip-egern.js?v=20270102i"
