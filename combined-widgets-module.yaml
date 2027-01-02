@@ -5,7 +5,7 @@ icon: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/combined
 scriptings:
   - generic:
       name: "ProxyHub探针"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v8.js?v=20270102a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v8.js?v=20270102b"
       timeout: 20
       update_interval: 600
   - generic:

@@ -38,25 +38,42 @@ export default async function(ctx) {
     padding: [12, 14], borderRadius: 18, backgroundColor: CARD,
     children: lines,
   });
-  const fail = (msg) => ({
-    type: 'widget', url: BASE, backgroundColor: BG, padding: 16, refreshAfter,
-    children: [{ type: 'text', text: msg || '探针加载失败',
-      font: { size: 'headline', weight: 'semibold' }, textColor: RED }],
-  });
+  const CACHE_KEY = 'proxyhub_probe_cache_v1';
+  const fail = (msg) => {
+    let c = null;
+    try { c = ctx.storage.getJSON(CACHE_KEY); } catch (_) {}
+    const reason = String(msg || '网络不通').slice(0, 40);
+    const lines = c && Array.isArray(c.lines) && c.lines.length
+      ? c.lines.map(x => line(x[0], x[1]))
+      : [line('状态', '暂无缓存数据')];
+    lines.push(line('加载失败', reason));
+    lines.push(line('提示', '需 IPv6 网络 · 10分钟后重试'));
+    return { type: 'widget', url: BASE, backgroundColor: BG, padding: 12, gap: 8, refreshAfter,
+      children: [header('香港探针', '● 加载失败', ORANGE), card(lines)] };
+  };
   const gb = (n) => (n / 1073741824).toFixed(n >= 107374182400 ? 0 : 1) + 'G';
   const pct = (used, total) => total ? Math.round(used / total * 100) + '%' : '-';
 
   let node, rec;
+  const getJSON = async (url) => {
+    let lastErr;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const r = await ctx.http.get(url);
+        if (r && r.status && r.status >= 400) throw new Error('HTTP ' + r.status);
+        return await r.json();
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('请求失败');
+  };
   try {
-    const r1 = await ctx.http.get(BASE + '/api/nodes');
-    const j1 = await r1.json();
+    const j1 = await getJSON(BASE + '/api/nodes');
     node = (j1.data || [])[0];
-    if (!node) return fail('探针无节点数据');
-    const r2 = await ctx.http.get(BASE + '/api/recent/' + node.uuid);
-    const j2 = await r2.json();
+    if (!node) return fail('无节点数据');
+    const j2 = await getJSON(BASE + '/api/recent/' + node.uuid);
     rec = (j2.data || [])[0];
-    if (!rec) return fail('探针无实时数据');
-  } catch (e) { return fail('探针加载失败'); }
+    if (!rec) return fail('无实时数据');
+  } catch (e) { return fail((e && e.message) || '网络不通'); }
 
   const updMs = Date.parse(rec.updated_at || '');
   const stale = !isFinite(updMs) || (Date.now() - updMs > 10 * 60 * 1000);
@@ -79,6 +96,11 @@ export default async function(ctx) {
     line('刷新时间', upd + ' · 每10分钟刷新'),
   ];
 
+  try { ctx.storage.setJSON(CACHE_KEY, { at: Date.now(),
+    lines: [['CPU', (rec.cpu.usage || 0).toFixed(1) + '% · 内存 ' + pct(rec.ram.used, rec.ram.total)],
+      ['硬盘', gb(rec.disk.used) + ' / ' + gb(rec.disk.total)],
+      ['流量', gb(traffic) + (limit ? ' / ' + gb(limit) : '')],
+      ['上次数据', upd]] }); } catch (_) {}
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', url: BASE, refreshAfter, children: [{
       type: 'text', text: stale ? '停更' : '在线', font: { size: 'title3', weight: 'bold' } }] };
