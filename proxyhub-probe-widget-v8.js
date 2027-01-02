@@ -1,9 +1,12 @@
 // 香港探针小组件 — Egern generic 脚本
-// 数据：香港 VPS Komari 探针公网入口（nip.io + Caddy HTTPS，不经 CF）
+// 数据：优先 IPv4 镜像（香港机每5分钟推送 Komari 数据到 Vibe Hosting），
+// 兜底 nip.io IPv6 直连入口。请求全部带 policy DIRECT，不走代理节点
+// （代理出口多为 IPv4，解析不到纯 AAAA 的 nip.io 域名会加载失败）。
 // 左卡：CPU/内存/硬盘/流量/到期/刷新时间；状态：数据 10 分钟内更新=在线绿，超时橙色停更。
 
 export default async function(ctx) {
   const BASE = 'https://probe.2404-3881-011f-203a-0000-0000-0000-0001.nip.io:8443';
+  const MIRROR = 'https://1bea48.thevibehosting.com/probe.json';
   const refreshAfter = new Date(Date.now() + 10 * 60 * 1000).toISOString();
   const BG = '#F2F2F7', CARD = '#FFFFFF', INK = '#1C1C1E';
   const GREEN = '#34C759', ORANGE = '#FF9500', RED = '#FF3B30';
@@ -47,7 +50,7 @@ export default async function(ctx) {
       ? c.lines.map(x => line(x[0], x[1]))
       : [line('状态', '暂无缓存数据')];
     lines.push(line('加载失败', reason));
-    lines.push(line('提示', '需 IPv6 网络 · 10分钟后重试'));
+    lines.push(line('提示', '10分钟后自动重试'));
     return { type: 'widget', url: BASE, backgroundColor: BG, padding: 12, gap: 8, refreshAfter,
       children: [header('香港探针', '● 加载失败', ORANGE), card(lines)] };
   };
@@ -55,25 +58,38 @@ export default async function(ctx) {
   const pct = (used, total) => total ? Math.round(used / total * 100) + '%' : '-';
 
   let node, rec;
-  const getJSON = async (url) => {
-    let lastErr;
-    for (let i = 0; i < 2; i++) {
-      try {
-        const r = await ctx.http.get(url);
-        if (r && r.status && r.status >= 400) throw new Error('HTTP ' + r.status);
-        return await r.json();
-      } catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error('请求失败');
+  const getJSON = async (url, options) => {
+    const r = await ctx.http.get(url, options);
+    if (r && r.status && r.status >= 400) throw new Error('HTTP ' + r.status);
+    return await r.json();
   };
-  try {
-    const j1 = await getJSON(BASE + '/api/nodes');
-    node = (j1.data || [])[0];
-    if (!node) return fail('无节点数据');
-    const j2 = await getJSON(BASE + '/api/recent/' + node.uuid);
-    rec = (j2.data || [])[0];
-    if (!rec) return fail('无实时数据');
-  } catch (e) { return fail((e && e.message) || '网络不通'); }
+  const errs = [];
+  const tryMirror = async (options, label) => {
+    const j = await getJSON(MIRROR + '?t=' + Date.now(), options);
+    const n = j && j.nodes && (j.nodes.data || [])[0];
+    const rc = j && j.recent && (j.recent.data || [])[0];
+    if (!n || !rc) throw new Error(label + '无数据');
+    return [n, rc];
+  };
+  const tryDirect = async () => {
+    const j1 = await getJSON(BASE + '/api/nodes', { policy: 'DIRECT', timeout: 6000 });
+    const n = (j1.data || [])[0];
+    if (!n) throw new Error('直连无节点');
+    const j2 = await getJSON(BASE + '/api/recent/' + n.uuid, { policy: 'DIRECT', timeout: 6000 });
+    const rc = (j2.data || [])[0];
+    if (!rc) throw new Error('直连无实时数据');
+    return [n, rc];
+  };
+  const attempts = [
+    ['镜像直连', () => tryMirror({ policy: 'DIRECT', timeout: 6000 }, '镜像')],
+    ['镜像默认', () => tryMirror({ timeout: 6000 }, '镜像')],
+    ['IPv6直连', tryDirect],
+  ];
+  for (const [label, fn] of attempts) {
+    try { [node, rec] = await fn(); break; }
+    catch (e) { errs.push(label + ':' + String((e && e.message) || e).slice(0, 18)); }
+  }
+  if (!node || !rec) return fail(errs.join(' '));
 
   const updMs = Date.parse(rec.updated_at || '');
   const stale = !isFinite(updMs) || (Date.now() - updMs > 10 * 60 * 1000);

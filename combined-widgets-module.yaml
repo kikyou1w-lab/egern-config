@@ -1,12 +1,19 @@
 name: "探针+余额小组件"
-description: "一个模块带两个小组件：香港探针（Komari 实时 CPU/内存/流量）和 FurryBox 余额，浅灰底白卡彩色格子风格，每天自动更新"
+description: "一个模块带两个小组件：香港探针（Komari 实时 CPU/内存/流量，IPv4镜像+IPv6直连兜底）和 FurryBox 余额，浅灰底白卡彩色格子风格，每天自动更新"
 author: "kikyou1w-lab"
 icon: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/combined-widgets-icon.png"
+rules:
+  - domain:
+      match: "1bea48.thevibehosting.com"
+      policy: DIRECT
+  - domain:
+      match: "probe.2404-3881-011f-203a-0000-0000-0000-0001.nip.io"
+      policy: DIRECT
 scriptings:
   - generic:
       name: "ProxyHub探针"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v8.js?v=20270102b"
-      timeout: 20
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget-v8.js?v=20270102c"
+      timeout: 30
       update_interval: 600
   - generic:
       name: "FurryBox余额"
