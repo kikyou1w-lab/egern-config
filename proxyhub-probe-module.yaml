@@ -1,10 +1,10 @@
 name: "ProxyHub 探针小组件"
-description: "在主屏幕和锁屏显示 ProxyHub 面板请求量、错误数和三节点今日播放，每天自动更新"
+description: "在主屏幕和锁屏显示 香港 VPS Komari 探针实时状态，每10分钟刷新"
 author: "kikyou1w-lab"
 scriptings:
   - generic:
       name: "proxyhub-probe-widget"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget.js?v=20270101a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe-widget.js?v=20270102a"
       timeout: 20
       update_interval: 600
 widgets:

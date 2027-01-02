@@ -1,56 +1,13 @@
-// ProxyHub 探针小组件 — Egern generic 脚本（截图风格：浅灰底+白卡+彩色格子）
-// 数据：每天自动更新任务写进公开仓库 kikyou1w-lab/egern-config 的 proxyhub-probe.json，
-// 小组件从 raw.githubusercontent 拉（只有请求数/播放数等数字，没有账号密码）。
-// 左卡：Worker请求/错误数/域名请求/刷新时间；右卡格子按请求量占免费额度10万/天比例亮格；
-// 状态胶囊：数据超过24小时未更新显示橙色「● 数据停更于MM-DD」不显示正常；
-// 数据新鲜时错误0「● 正常」绿，有错误红。刷新时间带日期。数据源不变。
+// 香港探针小组件 — Egern generic 脚本
+// 数据：香港 VPS Komari 探针公网入口（nip.io + Caddy HTTPS，不经 CF）
+// 左卡：CPU/内存/硬盘/流量/到期/刷新时间；状态：数据 10 分钟内更新=在线绿，超时橙色停更。
 
 export default async function(ctx) {
-  const API = 'https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/proxyhub-probe.json';
-  const refreshAfter = new Date(Date.now() + 1 * 60 * 60 * 1000).toISOString();
-  const PANEL_URL = 'https://xing8.kdns.fr';
+  const BASE = 'https://probe.2404-3881-011f-203a-0000-0000-0000-0001.nip.io:8443';
+  const refreshAfter = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const BG = '#F2F2F7', CARD = '#FFFFFF', INK = '#1C1C1E';
+  const GREEN = '#34C759', ORANGE = '#FF9500', RED = '#FF3B30';
 
-  // 截图风格：浅灰底 + 白色大圆角卡片 + 5x7 彩色格子
-  const BG = '#F2F2F7';
-  const CARD = '#FFFFFF';
-  const INK = '#1C1C1E';
-  const GREEN = '#34C759';
-  const GRAY_CELL = '#D9D9DE';
-  const cellColor = (i, total) => {
-    const stops = [[0,'#7ED491'],[0.3,'#34C759'],[0.55,'#FFCC02'],[0.75,'#FF9500'],[1,'#FF3B30']];
-    const t = total <= 1 ? 0 : i / (total - 1);
-    for (let s = 0; s < stops.length - 1; s++) {
-      const [t0,c0] = stops[s], [t1,c1] = stops[s+1];
-      if (t <= t1) {
-        const f = (t - t0) / (t1 - t0);
-        const mix = (a,b) => Math.round(a + (b-a)*f);
-        const p = (c) => [1,3,5].map(k => parseInt(c.slice(k,k+2),16));
-        const [r,g,b] = p(c0).map((v,j) => mix(v, p(c1)[j]));
-        return '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('').toUpperCase();
-      }
-    }
-    return '#FF3B30';
-  };
-  // 5 行 x 7 列格子，ratio 比例亮格（绿->黄->橙->红），其余灰色
-  const grid = (ratio) => {
-    const total = 35;
-    const lit = Math.max(0, Math.min(total, Math.round(ratio * total)));
-    const rows = [];
-    for (let r = 0; r < 5; r++) {
-      const cells = [];
-      for (let c = 0; c < 7; c++) {
-        const i = r * 7 + c;
-        cells.push({
-          type: 'stack', direction: 'row', flex: 1,
-          padding: [7, 0], borderRadius: 5,
-          backgroundColor: i < lit ? cellColor(i, total) : GRAY_CELL,
-          children: [{ type: 'text', text: ' ', font: { size: 5 } }],
-        });
-      }
-      rows.push({ type: 'stack', direction: 'row', gap: 4, children: cells });
-    }
-    return { type: 'stack', direction: 'column', gap: 4, children: rows };
-  };
   const header = (name, pillText, pillColor) => ({
     type: 'stack', direction: 'row', alignItems: 'center', gap: 8,
     children: [
@@ -67,96 +24,74 @@ export default async function(ctx) {
     ],
   });
   const line = (label, value) => ({
-    type: 'text', text: label + '：' + value,
-    font: { size: 15, weight: 'semibold' }, textColor: INK,
-    maxLines: 1, minScale: 0.75,
+    type: 'stack', direction: 'row', alignItems: 'center',
+    children: [
+      { type: 'text', text: label, font: { size: 15, weight: 'semibold' },
+        textColor: INK, maxLines: 1, minScale: 0.75 },
+      { type: 'spacer' },
+      { type: 'text', text: value, font: { size: 15, weight: 'semibold' },
+        textColor: INK, maxLines: 1, minScale: 0.75 },
+    ],
   });
-  const leftCard = (lines) => ({
+  const card = (lines) => ({
     type: 'stack', direction: 'column', flex: 1, gap: 6,
     padding: [12, 14], borderRadius: 18, backgroundColor: CARD,
     children: lines,
   });
-  const rightCard = (ratio) => ({
-    type: 'stack', direction: 'column', flex: 1,
-    padding: [12, 12], borderRadius: 18, backgroundColor: CARD,
-    children: [{ type: 'spacer' }, grid(ratio), { type: 'spacer' }],
-  });
-
-  const fmt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const fail = (msg) => ({
-    type: 'widget', backgroundColor: BG, padding: 16,
+    type: 'widget', url: BASE, backgroundColor: BG, padding: 16, refreshAfter,
     children: [{ type: 'text', text: msg || '探针加载失败',
-      font: { size: 'headline', weight: 'semibold' }, textColor: '#FF3B30' }],
+      font: { size: 'headline', weight: 'semibold' }, textColor: RED }],
   });
+  const gb = (n) => (n / 1073741824).toFixed(n >= 107374182400 ? 0 : 1) + 'G';
+  const pct = (used, total) => total ? Math.round(used / total * 100) + '%' : '-';
 
-  let d;
+  let node, rec;
   try {
-    const resp = await ctx.http.get(API);
-    d = await resp.json();
+    const r1 = await ctx.http.get(BASE + '/api/nodes');
+    const j1 = await r1.json();
+    node = (j1.data || [])[0];
+    if (!node) return fail('探针无节点数据');
+    const r2 = await ctx.http.get(BASE + '/api/recent/' + node.uuid);
+    const j2 = await r2.json();
+    rec = (j2.data || [])[0];
+    if (!rec) return fail('探针无实时数据');
   } catch (e) { return fail('探针加载失败'); }
-  if (!d || typeof d.worker_requests_24h !== 'number') return fail('探针加载失败');
 
-  const req = d.worker_requests_24h;
-  const err = d.worker_errors_24h || 0;
-  const zoneReq = d.zone_requests_24h || 0;
-  const plays = d.plays_today || {};
-  const updated = d.updated_at || '';
-  const updTime = updated.length >= 16 ? updated.slice(5, 16) : updated;
-  const ok = err === 0;
-  // 数据停更判定: updated_at 形如 '2026-12-26 09:40'(本地时间), 超24小时或解析不了算停更
-  const updMs = updated ? Date.parse(updated.replace(' ', 'T') + (updated.length === 16 ? ':00' : '')) : NaN;
-  const stale = !isFinite(updMs) || (Date.now() - updMs > 24 * 60 * 60 * 1000);
-  const staleText = '数据停更于' + (updated.length >= 10 ? updated.slice(5, 10) : '未知日期');
-  const ORANGE = '#FF9500';
-
-  const base = { type: 'widget', url: PANEL_URL, backgroundColor: BG,
-    refreshAfter: refreshAfter };
-  const head = header('ProxyHub 探针',
-    stale ? '● ' + staleText : (ok ? '● 正常' : '● 错误 ' + err),
-    stale ? ORANGE : (ok ? GREEN : '#FF3B30'));
-  const cards = {
-    type: 'stack', direction: 'row', gap: 10,
-    children: [
-      leftCard([
-        line('Worker请求', fmt(req) + ' · 错误 ' + err),
-        line('域名请求', fmt(zoneReq)),
-        line('今日播放', '守候' + (plays.shouhou || 0) + '·折纸' +
-          (plays.zhezhi || 0) + '·步兵' + (plays.bubing || 0)),
-        line('刷新时间', updTime || '-'),
-      ]),
-      rightCard(req / 100000),
-    ],
-  };
+  const updMs = Date.parse(rec.updated_at || '');
+  const stale = !isFinite(updMs) || (Date.now() - updMs > 10 * 60 * 1000);
+  const upd = isFinite(updMs)
+    ? new Date(updMs + 8 * 3600 * 1000).toISOString().slice(5, 16).replace('T', ' ')
+    : '-';
+  const exp = node.expired_at ? node.expired_at.slice(0, 10) : '-';
+  const traffic = (rec.network.totalUp || 0) + (rec.network.totalDown || 0);
+  const limit = node.traffic_limit || 0;
+  const upDays = Math.floor((rec.uptime || 0) / 86400);
+  const pill = stale ? '● 数据停更' : '● 在线';
+  const pillColor = stale ? ORANGE : GREEN;
+  const head = header('香港探针', pill, pillColor);
+  const base = { type: 'widget', url: BASE, backgroundColor: BG, refreshAfter };
+  const lines = [
+    line('CPU', (rec.cpu.usage || 0).toFixed(1) + '% · 内存 ' + pct(rec.ram.used, rec.ram.total)),
+    line('硬盘', gb(rec.disk.used) + ' / ' + gb(rec.disk.total) + ' · ' + pct(rec.disk.used, rec.disk.total)),
+    line('流量', gb(traffic) + (limit ? ' / ' + gb(limit) : '')),
+    line('运行', upDays + ' 天 · 到期 ' + exp),
+    line('刷新时间', upd + ' · 每10分钟刷新'),
+  ];
 
   if (ctx.widgetFamily === 'accessoryCircular') {
-    return { type: 'widget', url: PANEL_URL, children: [{
-      type: 'text', text: fmt(req), font: { size: 'title3', weight: 'bold' } }] };
+    return { type: 'widget', url: BASE, refreshAfter, children: [{
+      type: 'text', text: stale ? '停更' : '在线', font: { size: 'title3', weight: 'bold' } }] };
   }
   if (ctx.widgetFamily === 'accessoryRectangular' || ctx.widgetFamily === 'accessoryInline') {
-    return { type: 'widget', url: PANEL_URL, children: [{
+    return { type: 'widget', url: BASE, refreshAfter, children: [{
       type: 'text',
-      text: 'CF探针 请求 ' + fmt(req) + ' · ' + (stale ? staleText : (ok ? '正常' : '错误 ' + err)),
+      text: '香港探针 ' + (stale ? '数据停更' : '在线') + ' · CPU ' +
+        (rec.cpu.usage || 0).toFixed(1) + '% · 流量 ' + gb(traffic),
       font: { size: 'headline', weight: 'semibold' } }] };
   }
   if (ctx.widgetFamily === 'systemSmall') {
-    return { ...base, padding: 12, gap: 8, children: [
-      head,
-      leftCard([
-        line('Worker请求', fmt(req)),
-        line('错误数', String(err)),
-        line('域名请求', fmt(zoneReq)),
-      ]),
-    ] };
+    return { ...base, padding: 12, gap: 8, children: [head, card(lines.slice(0, 3))] };
   }
-  if (ctx.widgetFamily === 'systemLarge' || ctx.widgetFamily === 'systemExtraLarge') {
-    return { ...base, padding: 14, gap: 10, children: [
-      head, cards,
-      leftCard([
-        line('今日播放', '守候 ' + (plays.shouhou || 0) + ' · 折纸 ' +
-          (plays.zhezhi || 0) + ' · 步兵 ' + (plays.bubing || 0)),
-        line('免费额度', '10万/天，已用 ' + (req / 1000).toFixed(1) + '%'),
-      ]),
-    ] };
-  }
-  return { ...base, padding: 12, gap: 8, children: [head, cards] };
+  return { ...base, padding: 12, gap: 8, children: [head, card(lines)] };
 }
