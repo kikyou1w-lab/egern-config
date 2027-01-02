@@ -971,7 +971,19 @@ async function cmccWedRecLogin(st, ws) {
 async function cmccFeatWedClock(st, session) {
     var ws = await cmccEstablishWed(st, session);
     await cmccWedRecLogin(st, ws);
-    await cmccWedApi(st, ws, "queryActivityInfo", {}); // 进页登记（可能被记作每日登录 dlhd）
+    var qa = await cmccWedApi(st, ws, "queryActivityInfo", {}, true); // 进页登记
+    if (String(qa.code) === "GOTO_LOGIN" || /需要去登录|GOTO_LOGIN/.test(String(qa.msg || ""))) {
+        // 登录态通道不对：清周三会话缓存，重新换票再试一次（CK规则：失效才刷新）
+        st.wedCookie = ""; st.wedReferer = ""; st.wedAt = 0; cmccSave(st);
+        ws = await cmccEstablishWed(st, session);
+        await cmccWedRecLogin(st, ws);
+        qa = await cmccWedApi(st, ws, "queryActivityInfo", {}, true);
+        if (String(qa.code) === "GOTO_LOGIN" || /需要去登录|GOTO_LOGIN/.test(String(qa.msg || ""))) {
+            var dow = cmccBjNow().getUTCDay();
+            return dow === 3 ? "登录态未就绪，本次跳过（进一次中国移动App周三充值日页面刷新后再跑）"
+                             : "今天不是周三，登录态未就绪，本次跳过（周三再跑）";
+        }
+    }
     var state = (await cmccWedApi(st, ws, "querySignActInfo", {})).data || {};
     function signed(s) { return String(s && s.isTodaySign) === "1" || String(s && s.isTodaySign) === "true"; }
     function tasksOf(s) {
@@ -1391,9 +1403,16 @@ async function cmccFeatDiyTasks(st, sess, component) {
 }
 
 // 抽奖消耗：先只读预检余额 -> 窗口内才真扣；未中奖继续抽完（照样扣币/次数）
-async function cmccFeatLottery(st, sess, cfg) {
+async function cmccFeatLottery(st, sess, cfg, actKey) {
   var rem = await cmccFeatApi(st, sess, "POST", "/qwhdhub/diyLottery/period/remain/" + cfg.component, {});
-  if (rem.code !== "SUCCESS") return "抽奖[" + cfg.label + "] 余额查询失败：" + cmccFeatMsg(rem);
+  if (rem.code !== "SUCCESS" && actKey) {
+    // 会话可能已失效：清缓存重新换票重试一次
+    try { if (st.featSessions) delete st.featSessions[actKey]; cmccSave(st);
+      sess = await cmccFeatEstablish(st, actKey, CMCC_FEAT_ACTS[actKey].entry);
+      rem = await cmccFeatApi(st, sess, "POST", "/qwhdhub/diyLottery/period/remain/" + cfg.component, {});
+    } catch (e) {}
+  }
+  if (rem.code !== "SUCCESS") return "抽奖[" + cfg.label + "] 余额查询失败：" + cmccFeatMsg(rem) + "（下次自动重试）";
   var d = rem.data || {};
   var wallet = Number(d[cfg.walletKey] || 0);
   var n = Math.floor(wallet / cfg.cost);
@@ -1522,7 +1541,8 @@ async function cmccFeatRunAct(st, key, opts) {
     else {
       var r = await cmccFeatApi(st, sess, act.signDo[0], act.signDo[1], act.signDo[2]);
       var ok = r.code === "SUCCESS" || /已签/.test(String(r.msg || ""));
-      lines.push(act.name + "：打卡" + (ok ? "成功" : "失败 " + cmccFeatMsg(r)));
+      if (r.code === "NO_WON" || /未中奖/.test(String(r.msg || ""))) lines.push(act.name + "：今日已打卡（抽奖未中奖，不算失败）");
+      else lines.push(act.name + "：打卡" + (ok ? "成功" : "失败 " + cmccFeatMsg(r)));
     }
   }
   if (opts.tasks !== false && act.taskComponent) {
@@ -1532,7 +1552,7 @@ async function cmccFeatRunAct(st, key, opts) {
     lines.push(act.name + " " + await cmccFeatVideoDay(st, sess));
   }
   if (opts.lottery !== false && act.lottery) {
-    lines.push(act.name + " " + await cmccFeatLottery(st, sess, act.lottery));
+    lines.push(act.name + " " + await cmccFeatLottery(st, sess, act.lottery, key));
   }
   return lines.join("；");
 }
@@ -1554,7 +1574,7 @@ async function cmccFeatSaturdayGameLottery(st, session) {
   try {
     var act = CMCC_FEAT_ACTS.saturday;
     var sess = await cmccFeatEstablish(st, "saturday", act.entry);
-    return "周六游戏中心" + await cmccFeatLottery(st, sess, act.lottery);
+    return "周六游戏中心" + await cmccFeatLottery(st, sess, act.lottery, "saturday");
   } catch (e) { return "周六游戏中心抽奖失败：" + cmccError(e); }
 }
 
@@ -1874,7 +1894,7 @@ async function cmccFeatAiBeans(st, session, opts) {
     var todo = tasks.filter(function (t) { return t.status === 0 && t.taskClasifiName !== "外部合作区"; });
     var pending = tasks.filter(function (t) { return t.status === 1; });
     if (opts.dryRun) return "AI豆任务 " + tasks.length + " 个，待办 " + todo.length + " 个，待补领 " + pending.length + " 个（外部合作区 " + ext.length + " 个不做）";
-    var got = 0, beans = 0, skipped = 0, stopped = false;
+    var got = 0, beans = 0, skipped = 0, stopped = false, skipWhy = [];
     async function award(tid) {
       var aw = await cmccCWxApi(st, session, "POST", "/qwhdhub/api/mark/task/getTaskAward", { taskId: tid });
       if (aw && aw.code === "SUCCESS") { got++; beans += Number((aw.data && aw.data.awardNum) || 0) || 0; return true; }
@@ -1901,7 +1921,7 @@ async function cmccFeatAiBeans(st, session, opts) {
       }
       if (!done) {
         r = await cmccCWxApi(st, session, "POST", "/qwhdhub/api/mark/task/finishTask", { taskId: tid, taskType: taskType });
-        if (r && r.code !== "SUCCESS" && /公众号/.test(String(r.msg || ""))) { skipped++; await cmccCSleep(300); continue; }
+        if (r && r.code !== "SUCCESS" && /公众号/.test(String(r.msg || ""))) { skipped++; skipWhy.push((t.taskName||t.name||tid)+":公众号关注类不做"); await cmccCSleep(300); continue; }
         if (r && r.code !== "SUCCESS" && cmccCSafeVisitUrl(ju)) {
           // 到访目标页（wx 域带会话 Cookie 登记 PV）后换目标页 Referer 重试
           var vh = { "Accept": "text/html,*/*", "Accept-Language": "zh-CN,zh-Hans;q=0.9", "User-Agent": cmccCUA(st), "Referer": session.referer || "" };
@@ -1913,17 +1933,19 @@ async function cmccFeatAiBeans(st, session, opts) {
             r = await cmccCWxApi(st, session, "POST", "/qwhdhub/api/mark/task/finishTask", { taskId: tid, taskType: taskType }, ju);
           }
         }
-        if (r && r.code !== "SUCCESS" && /特殊处理|openFinish/.test(String(r.msg || ""))) {
+        if (r && r.code !== "SUCCESS") {
+          // 不只特殊处理才握手：有taskToken就握手兜底一次
           var m = /taskToken=([^&]+)/.exec(ju);
-          if (await cmccCAiHandshake(st, session, ju, ttoken || (m ? decodeURIComponent(m[1]) : ""), scan)) done = true;
+          var tk = ttoken || (m ? decodeURIComponent(m[1]) : "");
+          if (tk && await cmccCAiHandshake(st, session, ju, tk, scan)) done = true;
         }
       }
-      if (done || (r && r.code === "SUCCESS")) { if (!(await award(tid))) skipped++; }
-      else skipped++;
+      if (done || (r && r.code === "SUCCESS")) { if (!(await award(tid))) { skipped++; skipWhy.push((t.taskName||t.name||tid)+":完成但领豆失败"); } }
+      else { skipped++; skipWhy.push((t.taskName||t.name||tid)+":"+((r&&((r.code||"")+" "+(r.msg||"")))||"上报失败")); }
       await cmccCSleep(400);
     }
     return "AI豆任务待办 " + todo.length + " 个，完成 " + got + " 个" + (beans ? "（+" + beans + " 豆）" : "") +
-      "，跳过 " + skipped + " 个，外部合作区 " + ext.length + " 个未做" + (stopped ? "（时限到，剩余下次再做）" : "");
+      "，跳过 " + skipped + " 个" + (skipWhy.length ? "（" + skipWhy.join("；") + "）" : "") + "，外部合作区 " + ext.length + " 个未做" + (stopped ? "（时限到，剩余下次再做）" : "");
   } catch (e) { return "AI豆任务失败：" + cmccCError(e); }
 }
 // AI豆握手：cmlive 视频站走 advert/signIn，其余走 hlwyxhdhub open/_pub；
@@ -2303,7 +2325,7 @@ async function cmccFeatVoucherCenter(st, session, opts) {
     if (!ids.uid) return "福利中心：缺 UID（完整 appToken 里才有，mint 刷新后会丢；需捕获侧单独存 st.uid），跳过";
     if (!/^1\d{10}$/.test(phone)) return "福利中心：缺手机号，跳过";
     var base = (st && st.base) || {};
-    var prov = String(base.provinceCode || ""), city = String(base.cityCode || "");
+    var prov = String(base.provinceCode || "898"), city = String(base.cityCode || "0898");
     var host = "https://touch.10086.cn";
     var ua = cmccCUA(st);
     var hdrInit = { "Accept": "*/*", "Content-Type": "application/json; charset=UTF-8", "Origin": host, "Referer": host + "/i/mobile/mycoupons.html", "User-Agent": ua };
@@ -2311,7 +2333,12 @@ async function cmccFeatVoucherCenter(st, session, opts) {
     var initData = cmccCVoucherEncode({ UID: ids.uid, sign: cmccCHmacMd5EmptyKey("B3A128FA" + ids.uid + "B3A128FA"), deviceInfo: device }, false);
     var init = await cmccCHttp("POST", host + "/i/v1/cust/initMessage?" + Date.now(), hdrInit, JSON.stringify({ data: initData, channel: "12" }));
     if (!init.json || String(init.json.retCode) !== "000000") {
-      return "福利中心：initMessage 失败 " + ((init.json && (init.json.retCode + " " + (init.json.retMsg || ""))) || init.error || ("HTTP " + init.status)) + "（UID 可能已过期）";
+      // 999999多为UID/渠道不匹配：换channel+领券页Referer重试一次
+      var hdr2 = Object.assign({}, hdrInit, { "Referer": host + "/i/mobile/vouchercent.html" });
+      init = await cmccCHttp("POST", host + "/i/v1/cust/initMessage?" + Date.now(), hdr2, JSON.stringify({ data: initData, channel: "11" }));
+    }
+    if (!init.json || String(init.json.retCode) !== "000000") {
+      return "本次跳过（服务端 " + ((init.json && init.json.retCode) || init.error || ("HTTP " + init.status)) + "，UID可能已过期；进中国移动App领券中心一次刷新后再跑，下次自动重试）";
     }
     var setCookie = "";
     Object.keys(init.headers || {}).forEach(function (k) { if (k.toLowerCase() === "set-cookie") setCookie = String(init.headers[k]); });
@@ -2402,12 +2429,29 @@ async function cmccRunFeatures(st, session, slot){
   var slotMap={"wedgrab":["周三抢券"],"lingxi":["灵犀口令抢券"],"welfare":["灵犀福利官"],
     "sat":["周六抽奖","周六游戏中心抽奖","周末拓展活动"],"sun":["周日抽奖","周末拓展活动"]};
   var only=slotMap[slot]||null;
+  var ranWeekend=false;
+  function stripDup(name,r){
+    r=String(r||"");
+    var aliases=[name,"福利中心","周三充值日","AI豆苗养成记"];
+    for(var k=0;k<3;k++){
+      var changed=false;
+      for(var a=0;a<aliases.length;a++){
+        if(r.indexOf(aliases[a]+"：")===0){r=r.slice(aliases[a].length+1);changed=true;}
+        else if(r.indexOf(aliases[a])===0 && name.indexOf(aliases[a])===0){r=r.slice(aliases[a].length);changed=true;}
+      }
+      if(!changed)break;
+    }
+    return r.replace(/^[:：\s]+/,"");
+  }
   for(var i=0;i<feats.length;i++){
     var name=feats[i][0];
     if(only&&only.indexOf(name)<0)continue;
     if(!cmccFeatOn(name,feats[i][1]))continue;
     if(cmccRemainingMs()<8000){lines.push(name+"：时限将到，留待下次");break;}
-    try{var r=await feats[i][2]();if(r)lines.push(name+"："+String(r).slice(0,180));}
+    if(ranWeekend && (name==="周六游戏中心抽奖"||name==="周六抽奖"||name==="周日抽奖")){
+      lines.push(name+"：已并入周末拓展活动同轮跑过，不重复");continue;}
+    try{var r=await feats[i][2]();if(name==="周末拓展活动")ranWeekend=true;
+      if(r)lines.push(name+"："+stripDup(name,r).slice(0,220));}
     catch(e){lines.push(name+"：失败 "+cmccError(e).slice(0,80));}
     try{cmccSave(st);}catch(e){}
   }
