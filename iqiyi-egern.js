@@ -8,6 +8,8 @@
 // 接口 act.vip.iqiyi.com/level-right/red/gen（上游 iqiyiRed 同款，B000205=本月已领）；
 // V7 另每月试 level-right/receive 升级星钻（Sitoi 同款）。每月只领一次、已领静默、
 // 失败 6 小时节流且同月只报一次。红包码不保存不通知，只报已领。点播券 2026-09 已停发不做。
+// 2027-01-02 修组C：月领结果单独落盘 monthly 字段+小组件单独一行（不再挤进 extra 被截断）；
+// 月领通知 pending 落盘、真正弹完才清，后续步骤超时/异常也不丢；抽奖接口报错如实报，不冒充未中奖。
 // 用法：装模块、开解密信任证书，打开爱奇艺进会员页一次抓 CK；每天 8:10 自动跑。
 // 2026-12-31 修超时/收尾/节流：单请求限时含读正文、整体截止+硬兜底、
 // 今日成功锁与运行锁对 cron/手动全入口生效，失败不写 daily（小组件按 daily 日期判已签）。
@@ -43,9 +45,24 @@ function withTimeout(promise,ms,label){
 }
 function successToday(S){const d=sGet(S,DAILY_KEY);
   return d&&d.date===today()&&d.ver>=3&&(d.ok===true||d.status==="已完成")?d:null;} // ver<3 是旧版记录（摇一摇过期/抽奖版本过低），允许更新后今天重跑一次
-function saveSuccess(S,gain,extra){const t=new Date(),st=signTime(S);
+function saveSuccess(S,gain,extra,monthly){const t=new Date(),st=signTime(S);
   sSet(S,DAILY_KEY,{date:today(),ver:3,gain:gain||"",status:"已完成",ok:true,extra:extra||"",
+  monthly:monthly||"",monthlyAt:monthly?today():"",
   signTime:z2(st.h)+":"+z2(st.m),updatedAt:today()+" "+z2(t.getHours())+":"+z2(t.getMinutes())});}
+// 月领短句（小组件单独一行用，不截断）：从长句提炼，失败保留原因
+function monthlyShort(txt){const t=String(txt||"");
+  if(!t)return "";
+  const parts=t.split("\n").map(x=>{
+    if(/VIP 红包已领/.test(x))return "月领：VIP红包已领";
+    if(/星钻权益已领/.test(x))return "月领：星钻权益已领";
+    if(/领取失败/.test(x))return "月领失败："+x.replace(/^等级权益领取失败：/,"").replace(/（已节流.*$/,"");
+    return x.replace(/^等级权益：/,"月领：");});
+  return parts.join(" · ");}
+function monthlyPending(S){const m=sGet(S,MONTHLY_KEY);
+  return m&&m.pending?String(m.pending):"";}
+// 月领通知真正弹完才清 pending；硬兜底已先收尾(finish 返回 false)时不清，下一轮补报
+function clearMonthlyPending(S){const m=sGet(S,MONTHLY_KEY);
+  if(m&&m.pending){delete m.pending;sSet(S,MONTHLY_KEY,m);}}
 function load(S){return sGet(S,STATE_KEY)||{};}
 
 // cron 是否该跑：到点 + 今日未成功 + 无新鲜运行锁 + 上次 cron 尝试已过 30 分钟节流
@@ -142,8 +159,12 @@ async function platinum(S,st){
     try{
       const r=await getJSON(S,"https://pcell.iqiyi.com/lotto/lottery?actCode=bcf9d354bc9f677c&P00001="+p1,ckLine(st.cookies),"https://vip.iqiyi.com/","白金抽奖");
       const g=r.json&&r.json.data&&r.json.data.giftName;
+      const code=r.json&&r.json.code;
       if(g&&String(g).indexOf("未中奖")<0)gifts.push(String(g));
-      else if(!g)msg=(r.json&&r.json.msg)||"未中奖";
+      else if(g)msg="未中奖"; // 服务端明确回未中奖才报未中奖
+      else{ // 接口报错/无奖品字段：如实报，不冒充未中奖，也不再连刷
+        msg="接口报错 "+(code||("HTTP "+r.status))+" "+((r.json&&r.json.msg)||"无奖品信息");
+        break;}
     }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";break;}
     if(S.finished)break;
   }
@@ -166,7 +187,13 @@ async function draw(S,st){
     for(let i=0;i<Math.min(chance,3);i++){
       if(budgetLeft(S)<LOTTERY_MIN_MS)break;
       const r=await getJSON(S,"https://iface2.iqiyi.com/aggregate/3.0/lottery_activity?"+base+"&req_sn="+Date.now(),ckLine(ck),"https://vip.iqiyi.com/","抽奖");
-      if(r.json&&!r.json.code&&r.json.awardName)prizes.push(String(r.json.awardName));
+      const award=r.json&&r.json.awardName?String(r.json.awardName):"";
+      if(r.json&&!r.json.code&&award&&!/未中奖|谢谢参与/.test(award))prizes.push(award);
+      else if(r.json&&!r.json.code&&award)msg="未中奖"; // 服务端明确回未中奖才报
+      else{ // 接口报错/无奖品字段：如实报，不冒充未中奖
+        msg="接口报错 "+((r.json&&r.json.code)||("HTTP "+r.status))+" "+
+          ((r.json&&((r.json.kv&&r.json.kv.msg)||r.json.errorReason||r.json.msg))||"无奖品信息");
+        break;}
       if(S.finished)break;
     }
   }catch(e){msg=e&&e.code==="TIMEOUT"?"请求超时":"请求失败";}
@@ -176,15 +203,17 @@ async function draw(S,st){
 // 本月已领（本地记录或服务端 B000205）静默不报；成功报一行；失败 6 小时节流、
 // 同月 cron 只报第一次（手动重试仍报结果）。红包码不存不报，只记已领月份。
 async function levelRight(S,st,level){
-  const lv=Number(level)||0;
-  if(lv<5)return{txt:""};
   const d=new Date(),month=d.getFullYear()+"-"+z2(d.getMonth()+1);
   let m=sGet(S,MONTHLY_KEY)||{};
   if(m.month!==month)m={month:month};
+  // 上轮月领结果还没弹出去(pending)：本轮先带上补报，不因已领/节流静默丢掉
+  const pending=m.pending?String(m.pending):"";
+  const lv=Number(level)||0;
+  if(lv<5)return{txt:pending};
   const needRed=!m.redDone,needStar=lv>=7&&!m.starDone;
-  if(!needRed&&!needStar)return{txt:""};
-  if(m.lastFailTs&&Date.now()-m.lastFailTs<MONTHLY_FAIL_MS)return{txt:""};
-  if(budgetLeft(S)<LOTTERY_MIN_MS)return{txt:""};
+  if(!needRed&&!needStar)return{txt:pending};
+  if(m.lastFailTs&&Date.now()-m.lastFailTs<MONTHLY_FAIL_MS)return{txt:pending};
+  if(budgetLeft(S)<LOTTERY_MIN_MS)return{txt:pending};
   const p1=encodeURIComponent(st.cookies.P00001),parts=[];
   let failed="";
   if(needRed){
@@ -213,19 +242,22 @@ async function levelRight(S,st,level){
   if(failed){
     m.lastFailTs=Date.now();m.lastFail=failed;
     const firstFail=!m.failNotified;m.failNotified=true;
-    sSet(S,MONTHLY_KEY,m);
     if(firstFail||!S.isCron)parts.push("等级权益领取失败："+failed+"（已节流，稍后自动重试）");
   }else{
     delete m.lastFailTs;delete m.lastFail;
-    sSet(S,MONTHLY_KEY,m);
   }
-  return{txt:parts.join("\n")};
+  // 结果先落盘 pending+lastResult 再返回：小组件读 lastResult 单独一行；
+  // 通知真正弹完由 run() 清 pending，中途超时/异常下一轮补报，不丢
+  const txt=parts.length?parts.join("\n"):pending;
+  if(txt){m.pending=txt;m.lastResult=monthlyShort(txt);m.lastResultAt=today();}
+  sSet(S,MONTHLY_KEY,m);
+  return{txt:txt};
 }
 async function run(S){
   const acq=acquire(S);
   if(!acq.ok){
     if(!S.isCron){
-      if(acq.blocked==="success")finish(S,"今日已完成","今天已跑过，不重复抽奖\n今日获得："+(acq.daily.gain||"已完成")+(acq.daily.extra?"\n"+acq.daily.extra:""));
+      if(acq.blocked==="success")finish(S,"今日已完成","今天已跑过，不重复抽奖\n今日获得："+(acq.daily.gain||"已完成")+(acq.daily.monthly?"\n"+acq.daily.monthly:"")+(acq.daily.extra?"\n"+acq.daily.extra:""));
       else if(acq.blocked==="running")finish(S,"正在运行","上一轮还没跑完，稍等再看结果");
       else finish(S,"稍后再试","刚尝试过，节流中，稍后再试");
     }
@@ -267,10 +299,12 @@ async function run(S){
     }
     if(S.finished)return result="aborted";
     const todayGain=Number(d.todayGrowthValue)||0;
-    const platTxt=pl.gifts.length?joinPrizes(pl.gifts):(pl.msg||"未中奖");
-    const drawTxt=dr.prizes.length?joinPrizes(dr.prizes):(dr.msg||"未中奖");
+    const platTxt=pl.gifts.length?joinPrizes(pl.gifts):(pl.msg||"结果未知");
+    const drawTxt=dr.prizes.length?joinPrizes(dr.prizes):(dr.msg||"结果未知");
+    const lotErr=/报错|超时|失败/.test(platTxt+" "+drawTxt);
     const reason=todayGain>0?"":(pl.gifts.length||dr.prizes.length
       ?"抽奖有奖但不加成长值，成长值靠观看等任务"
+      :lotErr?"抽奖接口异常，成长值靠观看等任务，今日未做"
       :"抽奖未中，成长值靠观看等任务，今日未做");
     const lines=["VIP等级 "+(d.level??"-")+" · 成长值 "+(d.growthvalue??"-"),
       "今日成长值 +"+todayGain+(d.deadline?" · 到期 "+d.deadline:""),
@@ -279,19 +313,22 @@ async function run(S){
     if(mr.txt)lines.push(mr.txt);
     const prizes=[].concat(pl.gifts,dr.prizes);
     const gain=todayGain>0?"成长值 +"+todayGain:(prizes.length?prizes[0]:"成长值 +0");
-    const extra="白金:"+platTxt+" · 抽奖:"+drawTxt+(mr.txt?" · "+mr.txt.replace(/\n/g," · "):"")+(reason?" · "+reason:"")+
+    // 月领不挤进 extra（会被小组件单行截断），单独 monthly 字段单独一行显示
+    const extra="白金:"+platTxt+" · 抽奖:"+drawTxt+(reason?" · "+reason:"")+
       " · VIP"+(d.level??"-")+" 成长值"+(d.growthvalue??"-")+" 今日+"+todayGain;
-    if(S.finished)return result="aborted"; // 硬兜底已收尾，不再落盘冒充成功
-    saveSuccess(S,gain,extra);
+    if(S.finished)return result="aborted"; // 硬兜底已收尾，不再落盘冒充成功，月领 pending 留待补报
+    saveSuccess(S,gain,extra,monthlyShort(mr.txt));
     result="success";
-    finish(S,"今日结果",lines.join("\n"));
+    if(finish(S,"今日结果",lines.join("\n")))clearMonthlyPending(S);
     return result;
   }catch(e){
     S.error=String((e&&e.message)||e);
     result=e&&e.code==="TIMEOUT"?"timeout":"failed";
     // 失败不写 daily：小组件按 daily 日期判已签，写了会误报；失败记 attempt 供节流
-    finish(S,result==="timeout"?"请求超时":"执行异常",
-      S.error+"\n已自动收尾，"+(S.isCron?"30 分钟后自动补跑":"可稍后手动重试"));
+    const pend=monthlyPending(S);
+    if(finish(S,result==="timeout"?"请求超时":"执行异常",
+      S.error+(pend?"\n"+pend:"")+"\n已自动收尾，"+(S.isCron?"30 分钟后自动补跑":"可稍后手动重试")))
+      clearMonthlyPending(S);
     return result;
   }finally{
     release(S,result);

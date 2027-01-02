@@ -5,7 +5,8 @@
 // 每天 8:25 自动签到领 V力值。顺序（老板定）：先用已存 CK 签到，成功/已签不刷新；
 // 鉴权失败才用 refresh_token 刷新 vusession 后重试一次，刷新也失败才提示重抓，降低风控。
 const NAME="腾讯视频",DEF_H=8,DEF_M=25;
-const STATE_KEY="txsp_egern_state_v1",DAILY_KEY="txsp_egern_daily_v1",ATTEMPT_KEY="txsp_egern_attempt_v1",NOTIFY_KEY="txsp_egern_notify_v1",SUCCESS_NOTIFY_KEY="txsp_egern_success_notify_v1";
+const STATE_KEY="txsp_egern_state_v1",DAILY_KEY="txsp_egern_daily_v1",ATTEMPT_KEY="txsp_egern_attempt_v1",NOTIFY_KEY="txsp_egern_notify_v1",SUCCESS_NOTIFY_KEY="txsp_egern_success_notify_v1",FAIL_KEY="txsp_egern_fail_v1";
+// 2027-01-02 修组C：已签不覆盖今日 V力值；失败原因落盘 FAIL_KEY，小组件单独一行可见，成功后清除。
 const REFRESH_URL="https://pbaccess.video.qq.com/trpc.anywhere_door.account.Account/Refresh?vplatform=5";
 const CHECKIN_URL="https://vip.video.qq.com/rpc/trpc.new_task_system.task_system.TaskSystem/CheckIn?rpc_data=%7B%7D";
 const UA="Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -19,8 +20,18 @@ function today(){const d=new Date(),z=n=>String(n).padStart(2,"0");return d.getF
 function signTime(){let h=DEF_H,m=DEF_M;try{const eh=parseInt(CTX.env&&CTX.env["签到小时"],10),em=parseInt(CTX.env&&CTX.env["签到分钟"],10);
   if(eh>=0&&eh<=23)h=eh;if(em>=0&&em<=59)m=em;}catch(e){}return{h,m};}
 function saveDaily(gain,status,extra){try{const t=new Date(),z=n=>String(n).padStart(2,"0"),st=signTime();
-  CTX.storage.setJSON(DAILY_KEY,{date:today(),gain:gain||"",status:status||"",extra:extra||"",
+  // 已签/通用文案不覆盖今日已拿到的 V力值（抓CK试签、手动重跑都会再报已签）
+  let g=gain||"";
+  try{const old=CTX.storage.getJSON(DAILY_KEY);
+    if(old&&old.date===today()&&/V力值\s*\+\d/.test(old.gain||"")&&!/V力值\s*\+\d/.test(g))g=old.gain;}catch(e){}
+  CTX.storage.setJSON(DAILY_KEY,{date:today(),gain:g,status:status||"",extra:extra||"",ts:Date.now(),
   signTime:z(st.h)+":"+z(st.m),updatedAt:today()+" "+z(t.getHours())+":"+z(t.getMinutes())});}catch(e){}}
+// 失败原因落盘（不写 daily，不误报已签）：小组件读 FAIL_KEY 单独一行显示
+function saveFail(title,reason){try{
+  const short=String(reason||title||"失败").split("\n").filter(x=>x.trim()).slice(0,2).join(" ").slice(0,120);
+  CTX.storage.setJSON(FAIL_KEY,{date:today(),ts:Date.now(),title:title||"签到失败",reason:short});}catch(e){}}
+function clearFail(){try{CTX.storage.setJSON(FAIL_KEY,{});}catch(e){}}
+function failResult(r){saveFail(r.title,r.diagText?r.title+" "+r.diagText:r.body);return r;}
 function cronDue(){const st=signTime(),n=new Date();
   if(n.getHours()*60+n.getMinutes()<st.h*60+st.m)return false;
   try{const d=CTX.storage.getJSON(DAILY_KEY);if(d&&d.date===today())return false;}catch(e){}
@@ -158,7 +169,7 @@ async function refresh(st,ck){
 async function runInternal(){
   const st=load(),ck=st.cookies||{};
   if(!Object.keys(ck).length){
-    return{ok:false,verdict:"nock",title:"未获取到 CK",body:REGRAB};}
+    return failResult({ok:false,verdict:"nock",title:"未获取到 CK",body:REGRAB});}
   // 1) 先用已存 CK 签到，成功/已签不刷新（老板定，降低风控）
   let res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
   let j=res.json||{},verdict=judge(j);
@@ -167,32 +178,36 @@ async function runInternal(){
     const rf=await refresh(st,ck);
     if(!rf){
       markRecapture(st);authBackoff();
-      return{ok:false,verdict:"auth",title:"CK 不完整",diagText:diag(null,ck),
-        body:"缺刷新凭证（旧版抓的 CK 不够）\n"+REGRAB+"\n"+diag(null,ck)};}
+      return failResult({ok:false,verdict:"auth",title:"CK 不完整",diagText:diag(null,ck),
+        body:"缺刷新凭证（旧版抓的 CK 不够）\n"+REGRAB+"\n"+diag(null,ck)});}
     if(!(rf.json&&((rf.json.data||rf.json).vusession))){
       markRecapture(st);authBackoff();
-      return{ok:false,verdict:"auth",title:"刷新登录态失败",diagText:diag(rf,ck),
-        body:"自动刷新也失败，"+REGRAB+"\n"+diag(rf,ck)+"\n返回："+JSON.stringify(rf.json||{}).slice(0,160)};}
+      return failResult({ok:false,verdict:"auth",title:"刷新登录态失败",diagText:diag(rf,ck),
+        body:"自动刷新也失败，"+REGRAB+"\n"+diag(rf,ck)+"\n返回："+JSON.stringify(rf.json||{}).slice(0,160)});}
     res=await reqJSON("GET",CHECKIN_URL,ckLine(ck),null);
     j=res.json||{};verdict=judge(j);
   }
   const str=JSON.stringify(j);
   if(verdict==="ok"){
     const gain="V力值 +"+j.check_in_score;
-    saveDaily(gain,"签到成功","");
+    saveDaily(gain,"签到成功","");clearFail();
     return{ok:true,verdict:verdict,title:"签到成功",body:gain};
   }
   if(verdict==="done"){
-    saveDaily("今日已签到","已签到","");
-    return{ok:true,verdict:verdict,title:"今日已签到",body:"今日已签到"};
+    // 已签响应若带分用它；否则保留今日已存 V力值，不被「今日已签到」覆盖
+    let gain=j.check_in_score!=null?"V力值 +"+j.check_in_score:"今日已签到";
+    try{const old=CTX.storage.getJSON(DAILY_KEY);
+      if(gain==="今日已签到"&&old&&old.date===today()&&/V力值\s*\+\d/.test(old.gain||""))gain=old.gain;}catch(e){}
+    saveDaily(gain,"已签到","");clearFail();
+    return{ok:true,verdict:verdict,title:"今日已签到",body:gain==="今日已签到"?gain:"今日已签到（"+gain+"）"};
   }
   if(verdict==="auth"){
     markRecapture(st);authBackoff();
-    return{ok:false,verdict:verdict,title:"CK 已失效",diagText:diag(res,ck),
-      body:"自动刷新后仍鉴权失败，"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)};
+    return failResult({ok:false,verdict:verdict,title:"CK 已失效",diagText:diag(res,ck),
+      body:"自动刷新后仍鉴权失败，"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)});
   }
-  return{ok:false,verdict:verdict,title:"签到失败",diagText:diag(res,ck),
-    body:"可能需滑块验证\n"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)};
+  return failResult({ok:false,verdict:verdict,title:"签到失败",diagText:diag(res,ck),
+    body:"可能需滑块验证\n"+REGRAB+"\n"+diag(res,ck)+"\n返回："+str.slice(0,160)});
 }
 const RUN_LOCK_KEY="txsp_egern_run_lock_v1";
 function acquireRunLock(){const now=Date.now();
@@ -212,10 +227,10 @@ async function run(){
   }else notifyFail(r.title,r.body,r.verdict==="auth"?"auth:"+tokenId((load().cookies)||{}):null);
 }
 export default async function(ctx){CTX=ctx;IS_CRON=!!ctx.cron;
-  if(ctx.request){try{await capture(ctx.request);}catch(e){console.log("[腾讯视频] 抓CK异常 "+e);}return undefined;}
+  if(ctx.request){try{await capture(ctx.request);}catch(e){saveFail("抓CK验证异常",String((e&&e.message)||e));console.log("[腾讯视频] 抓CK异常 "+e);}return undefined;}
   if(ctx.cron&&!cronDue())return undefined;
   const lock=acquireRunLock(); // 全入口运行锁:每分钟cron+手动不叠跑
   if(!lock){console.log("[腾讯视频] 已有签到在跑,跳过");if(!ctx.cron)notify("正在运行","上一轮还没结束,稍后再试");return undefined;}
-  try{await run();}catch(e){notifyFail("执行异常",String((e&&e.message)||e));}
+  try{await run();}catch(e){saveFail("执行异常",String((e&&e.message)||e));notifyFail("执行异常",String((e&&e.message)||e));}
   finally{releaseRunLock(lock);}
   return undefined;}

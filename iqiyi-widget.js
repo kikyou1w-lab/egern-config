@@ -1,4 +1,4 @@
-// 爱奇艺小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新（20270102d 统一整宽白卡左对齐版式）
+// 爱奇艺小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新（20270102f 月领单独一行不截断）
 // 数据来自 签到脚本 写入的 storage（iqiyi_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 export default async function (ctx) {
   const KEY = 'iqiyi_egern_daily_v1';
@@ -15,6 +15,13 @@ export default async function (ctx) {
   const signTime = (envH >= 0 && envH <= 23 && envM >= 0 && envM <= 59)
     ? z(envH) + ':' + z(envM) : ((d && d.signTime) || '08:10');
   const gain = d ? (d.gain || '') : '';
+  // 月领结果单独一行：优先 daily.monthly，其次月领记录 lastResult（本月才显示），
+  // 不再挤在 extra 长句里被单行截断看不见
+  let mon = null; try { mon = ctx.storage.getJSON('iqiyi_egern_monthly_v1'); } catch (_) {}
+  const thisMonth = today.slice(0, 7);
+  let monthly = (d && d.monthly) || '';
+  if (!monthly && mon && mon.month === thisMonth && mon.lastResult) monthly = String(mon.lastResult);
+  if (monthly && !/^月领/.test(monthly)) monthly = '月领：' + monthly.replace(/^等级权益：/, '');
   const head = { type: 'stack', direction: 'row', alignItems: 'center', gap: 8, children: [
     { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5, backgroundColor: '#34C759', children: [{ type: 'spacer' }] },
     { type: 'text', text: '爱奇艺', font: { size: 16, weight: 'bold' }, textColor: '#1C1C1E', textAlign: 'left', maxLines: 1 },
@@ -46,16 +53,23 @@ export default async function (ctx) {
     }
     return _row(_txt(s, 13, 'semibold', '#1C1C1E'));
   };
+  const monthlyRow = monthly ? _row({ type: 'text', text: monthly,
+    font: { size: 13, weight: 'semibold' },
+    textColor: /失败/.test(monthly) ? '#FF3B30' : '#00BE06',
+    textAlign: 'left', maxLines: 2, minScale: 0.8 }) : null;
   let body;
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('签到时间 ' + signTime)];
   } else if (isToday) {
     body = [big('今日获得 · ' + d.date.slice(5), gain || '已签到', /\+0$/.test(gain) ? '#FF9500' : '#00BE06'),
-      line(d.extra || d.status || '已签到', 3), line(signTime + ' 签到')];
+      line(d.extra || d.status || '已签到', 3)];
+    if (monthlyRow) body.push(monthlyRow);
+    body.push(line(signTime + ' 签到'));
   } else {
     body = [big('今日未签', '等 ' + signTime, '#FF9500'),
       line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
   }
+  if (!isToday && monthlyRow) body.push(monthlyRow);
   body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',

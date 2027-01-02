@@ -1,5 +1,5 @@
 name: "中国移动签到"
-description: "全套功能版20270102b：签到+周三充值日/抢券+AI豆任务/兑换/豆苗+周末拓展+周六/周日抽奖+大转盘+灵犀口令/福利官+游戏中心+福利中心，开关在环境变量填1开0关。移植自 ZenmoFeiShi/Qx 的中国移动签到圈X脚本 v1.0.1（2026-12-23版）：打开中国移动App进「我的→签到有礼」签到页自动抓CK，每天8:05自动签到+领取任务奖励，CK失效自动刷新（自动登录模板），风控时静默等待，结果弹通知。CK通知只首次弹、重复静默。需要开启解密（MITM）并装好证书。"
+description: "全套功能版20270102c：签到+周三充值日/抢券+AI豆任务/兑换/豆苗+周末拓展+周六/周日抽奖+大转盘+灵犀口令/福利官+游戏中心+福利中心，开关在环境变量填1开0关。移植自 ZenmoFeiShi/Qx 的中国移动签到圈X脚本 v1.0.1（2026-12-23版）：打开中国移动App进「我的→签到有礼」签到页自动抓CK，每天8:05自动签到+领取任务奖励，CK失效自动刷新（自动登录模板），风控时静默等待，结果弹通知。CK通知只首次弹、重复静默。需要开启解密（MITM）并装好证书。"
 author: "ZenmoFeiShi（Egern 移植 kikyou1w-lab）"
 icon: "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a9/fe/f0/a9fef059-ed0e-f7af-9b88-d91e6011c45d/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/512x512bb.jpg"
 compat_arguments:
@@ -18,11 +18,11 @@ env_schema:
 
   签到任务:
     name: 签到任务
-    description: "填 1 开、0 关，默认 1"
+    description: "主签到+领奖开关，填 1 开、0 关（关时只跑其他已开功能，不记已签），默认 1"
     default_value: "1"
   抓参:
     name: 抓参
-    description: "填 1 开、0 关，默认 1"
+    description: "抓 CK 开关，填 1 开、0 关（关时不抓新 CK，请求原样放行），默认 1"
     default_value: "1"
   周三充值日打卡:
     name: 周三充值日打卡
@@ -97,54 +97,54 @@ scriptings:
   - http_request:
       name: "中国移动抓CK-活动"
       match: "^https://wx\\.10086\\.cn/qwhdhub/api/mark/"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       body_required: false
       timeout: 10
       update_interval: 600
   - http_response:
       name: "中国移动抓CK-活动页"
       match: "^https://wx\\.10086\\.cn/qwhdhub/qwhdmark/"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       body_required: false
       timeout: 10
       update_interval: 600
   - http_request:
       name: "中国移动抓CK-App登录"
       match: "^https://wx\\.10086\\.cn/qwhdsso/appTokenLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       body_required: true
       timeout: 10
       update_interval: 600
   - http_response:
       name: "中国移动抓CK-App登录响应"
       match: "^https://wx\\.10086\\.cn/qwhdsso/appTokenLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       body_required: true
       timeout: 10
       update_interval: 600
   - http_request:
       name: "中国移动抓CK-自动登录模板"
       match: "^https://client\\.app\\.coc\\.10086\\.cn/biz-orange/LN/.+autoLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       body_required: true
       timeout: 10
       update_interval: 600
   - http_response:
       name: "中国移动抓CK-自动登录响应"
       match: "^https://client\\.app\\.coc\\.10086\\.cn/biz-orange/LN/.+autoLogin"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       body_required: true
       timeout: 10
       update_interval: 600
   - schedule:
       name: "中国移动签到"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       timeout: 300
       update_interval: 600
   - generic:
       name: "中国移动签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/cmcc-egern.js?v=20270102c"
       timeout: 300
       update_interval: 600
   - generic:

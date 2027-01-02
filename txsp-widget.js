@@ -1,4 +1,4 @@
-// 腾讯视频小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新（20270102d 统一整宽白卡左对齐版式）
+// 腾讯视频小组件（medium 宽幅，探针同款多行白卡）— Egern generic 脚本，每10分钟刷新（20270102f 失败原因单独一行）
 // 数据来自 签到脚本 写入的 storage（txsp_egern_daily_v1）；今日获得最显眼，跨天显示今日未签+最近一次获得。
 export default async function (ctx) {
   const KEY = 'txsp_egern_daily_v1';
@@ -15,6 +15,10 @@ export default async function (ctx) {
   const signTime = (envH >= 0 && envH <= 23 && envM >= 0 && envM <= 59)
     ? z(envH) + ':' + z(envM) : ((d && d.signTime) || '08:25');
   const gain = d ? (d.gain || '') : '';
+  // 失败原因落盘单独一行：今日失败且晚于今日成功记录才显示（成功后脚本已清）
+  let fail = null; try { fail = ctx.storage.getJSON('txsp_egern_fail_v1'); } catch (_) {}
+  const failToday = fail && fail.date === today && fail.reason &&
+    (!isToday || (fail.ts || 0) > ((d && d.ts) || 0));
   const head = { type: 'stack', direction: 'row', alignItems: 'center', gap: 8, children: [
     { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5, backgroundColor: '#34C759', children: [{ type: 'spacer' }] },
     { type: 'text', text: '腾讯视频', font: { size: 16, weight: 'bold' }, textColor: '#1C1C1E', textAlign: 'left', maxLines: 1 },
@@ -46,6 +50,10 @@ export default async function (ctx) {
     }
     return _row(_txt(s, 13, 'semibold', '#1C1C1E'));
   };
+  const failRow = failToday ? _row({ type: 'text',
+    text: '失败：' + String(fail.reason).slice(0, 90),
+    font: { size: 12, weight: 'semibold' }, textColor: '#FF3B30',
+    textAlign: 'left', maxLines: 2, minScale: 0.8 }) : null;
   let body;
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('签到时间 ' + signTime)];
@@ -62,6 +70,7 @@ export default async function (ctx) {
       : [big('今日未签', '等 ' + signTime, '#FF9500'),
          line('最近获得 ' + d.date.slice(5) + '：' + (gain || '-')), line(d.status || '')];
   }
+  if (failRow) body.push(failRow);
   body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',

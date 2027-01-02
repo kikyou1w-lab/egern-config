@@ -798,10 +798,38 @@ async function cmccSafeMark(st, session, path, body) {
 
 // 签到时间参数（模块环境变量签到小时/分钟，默认 8:05）+ 小组件数据
 function cmccSignTime(){var h=8,m=5;try{var eh=parseInt(CTX&&CTX.env&&CTX.env['签到小时'],10),em=parseInt(CTX&&CTX.env&&CTX.env['签到分钟'],10);if(eh>=0&&eh<=23)h=eh;if(em>=0&&em<=59)m=em;}catch(e){}return{h:h,m:m};}
-function cmccSaveDaily(gain,status,extra,acc,phone){
+// extra 按功能名合并：同名新行替换旧行、其他功能明细保留（槽位轮只跑子集，
+// 直接覆盖会把主轮全套明细冲掉只剩槽位那一条）。feat 行内含「；」，
+// 按已知功能名前缀切分条目，后续片段归属上一条目。
+function cmccMergeExtra(oldExtra,newExtra){
+  var NAMES=['领奖','周三充值日打卡','周三抢券','AI豆任务','天天大转盘','AI豆苗养成记','周末拓展活动',
+    '周六游戏中心抽奖','周六抽奖','周日抽奖','灵犀福利官','灵犀口令抢券','福利中心活动',
+    'AI豆兑换话费券','限时秒杀抢券','全套功能','签到任务'];
+  function parse(x){var items=[],cur=null;
+    String(x||'').split('；').forEach(function(seg){seg=seg.trim();if(!seg)return;
+      var hit=null;for(var i=0;i<NAMES.length;i++){if(seg.indexOf(NAMES[i]+'：')===0){hit=NAMES[i];break;}}
+      if(hit){cur={name:hit,text:seg};items.push(cur);}
+      else if(cur){cur.text+='；'+seg;}
+      else{cur={name:'',text:seg};items.push(cur);}});
+    return items;}
+  var merged=parse(oldExtra);
+  parse(newExtra).forEach(function(it){
+    if(it.name){for(var i=0;i<merged.length;i++){if(merged[i].name===it.name){merged[i]=it;return;}}}
+    merged.push(it);});
+  return merged.map(function(it){return it.text;}).join('；');
+}
+function cmccSaveDaily(gain,status,extra,acc,phone,merge){
   try{var t=new Date();var z=function(n){return String(n).padStart(2,'0');};
   var today=t.getFullYear()+'-'+z(t.getMonth()+1)+'-'+z(t.getDate());var st=cmccSignTime();
-  CTX.storage.setJSON('cmcc_egern_daily_v1',{date:today,gain:gain||'',status:status||'',extra:extra||'',acc:acc==null?'':String(acc),phone:phone||'',signTime:z(st.h)+':'+z(st.m),updatedAt:today+' '+z(t.getHours())+':'+z(t.getMinutes())});}catch(e){}
+  var g=gain||'',ex=extra||'';
+  try{var old=CTX.storage.getJSON('cmcc_egern_daily_v1');
+    if(old&&old.date===today){
+      // 通用文案不覆盖今日具体获得（槽位轮/已签轮 gain 常只是「今日已签到」）
+      if((!g||g==='今日已签到'||g==='签到成功')&&old.gain&&old.gain!=='今日已签到'&&old.gain!=='签到成功')g=old.gain;
+      if(merge)ex=cmccMergeExtra(old.extra||'',ex);
+      else if(!ex)ex=old.extra||'';
+    }}catch(e){}
+  CTX.storage.setJSON('cmcc_egern_daily_v1',{date:today,gain:g,status:status||'',extra:ex,acc:acc==null?'':String(acc),phone:phone||'',signTime:z(st.h)+':'+z(st.m),updatedAt:today+' '+z(t.getHours())+':'+z(t.getMinutes())});}catch(e){}
 }
 
 
@@ -2432,7 +2460,9 @@ async function cmccRunFeatures(st, session, slot){
   var ranWeekend=false;
   function stripDup(name,r){
     r=String(r||"");
-    var aliases=[name,"福利中心","周三充值日","AI豆苗养成记"];
+    // 别名补齐(2027-01-02组C)：灵犀口令/AI豆兑换/限时秒杀 的返回前缀比功能名短，
+    // 不补会拼成「灵犀口令抢券：灵犀口令：…」重复前缀
+    var aliases=[name,"福利中心","周三充值日","AI豆苗养成记","灵犀口令","AI豆兑换","限时秒杀"];
     for(var k=0;k<3;k++){
       var changed=false;
       for(var a=0;a<aliases.length;a++){
@@ -2511,6 +2541,21 @@ async function cmccTask(slot) {
         return d && d.userinfo && d.userinfo.accumulateTimes != null ? d.userinfo.accumulateTimes : "?";
     }
 
+    // 签到任务开关(2027-01-02组C接上)：填0跳过主签到+领奖，只跑已开功能；
+    // 不写 daily 已签记录，免得关着时误报已签、开回来当天被挡
+    if(!cmccFeatOn("签到任务",true)){
+        if(!session){try{await refresh();}catch(e){}}
+        var offLines=["签到任务：已关（跳过主签到+领奖）"];
+        try{var offFeat=await cmccRunFeatures(st,session,slot);
+          for(var oi=0;oi<offFeat.length;oi++)offLines.push(offFeat[oi]);}
+        catch(e){offLines.push("全套功能："+cmccError(e).slice(0,100));}
+        try{var od=CTX.storage.getJSON('cmcc_egern_daily_v1');
+          if(od&&od.date===cmccLocalToday())
+            cmccSaveDaily(od.gain||'',od.status||'',offLines.join('；'),od.acc,od.phone||'',true);}catch(e){}
+        cmccLog(offLines.join(" | "));
+        cmccNotify(offLines[0],offLines.slice(1).join("\n"));
+        return;
+    }
     var stResp = await status();
     if (stResp && stResp.code === "__ERR__") throw new Error("查询签到状态失败：" + cmccMarkError(stResp));
     if (!stResp || stResp.code !== "SUCCESS") {
@@ -2575,7 +2620,7 @@ async function cmccTask(slot) {
     st.lastDate = today;
     st.lastResult = lines.join("；");
     cmccSave(st);
-    cmccSaveDaily(cmccGain || '今日已签到', lines[0] || '', '', acc, cmccMaskPhone(cmccStatePhone(st)));
+    cmccSaveDaily(cmccGain || '今日已签到', lines[0] || '', '', acc, cmccMaskPhone(cmccStatePhone(st)), true);
     var chances = Array.isArray(data.taskAwardChance) ? data.taskAwardChance : [];
     if (!chances.length) lines.push("可领奖励：无");
     for (var j = 0; j < chances.length; j++) {
@@ -2591,13 +2636,15 @@ async function cmccTask(slot) {
     var featLines=[];
     try{featLines=await cmccRunFeatures(st,session,slot);}catch(e){featLines=["全套功能："+cmccError(e).slice(0,100)];}
     for(var fi=0;fi<featLines.length;fi++)lines.push(featLines[fi]);
+    var isSlotRound=!!slot&&slot!=="main";
     st.lastRun = new Date().toISOString();
     st.lastDate = today;
-    st.lastResult = lines.join("；");
+    // 槽位轮只跑子集：lastResult 与 daily 明细都合并，不冲主轮全套明细
+    st.lastResult = isSlotRound?cmccMergeExtra(st.lastResult||'',lines.join("；")):lines.join("；");
     cmccSave(st);
     cmccSaveDaily(cmccGain || (cmccAwards.length ? cmccAwards.join('、') : '今日已签到'),
       lines[0] || '', (cmccAwards.length ? '领奖：' + cmccAwards.join('、') + '；' : '') + featLines.join('；'),
-      acc, cmccMaskPhone(cmccStatePhone(st)));
+      acc, cmccMaskPhone(cmccStatePhone(st)), isSlotRound);
     cmccLog(lines.join(" | "));
     if (lines.length === 1) cmccNotify(lines[0], "");
     else cmccNotify(lines[0], lines.slice(1).join("\n"));
@@ -2623,14 +2670,14 @@ export default async function(ctx){
     let text="";try{text=await cmccRace(ctx.response.text(),CMCC_CAPTURE_TIMEOUT_MS,"读响应");}catch(e){}
     $request={url:String(ctx.request&&ctx.request.url||""),headers:hdrs(ctx.request&&ctx.request.headers)};
     $response={headers:hdrs(ctx.response.headers),body:text,status:ctx.response.status};
-    try{cmccRewrite();}catch(e){cmccLog("CK 捕获失败："+cmccError(e));}
+    if(cmccFeatOn("抓参",true)){try{cmccRewrite();}catch(e){cmccLog("CK 捕获失败："+cmccError(e));}}
     if(text){try{ctx.response.headers.delete("content-length");ctx.response.headers.delete("content-encoding");}catch(e){}return{status:ctx.response.status||200,headers:ctx.response.headers,body:text};}
     return undefined;
   }
   if(ctx.request){
     let text="";try{text=await cmccRace(ctx.request.text(),CMCC_CAPTURE_TIMEOUT_MS,"读请求");}catch(e){}
     $request={url:String(ctx.request.url||""),headers:hdrs(ctx.request.headers),body:text};
-    try{cmccRewrite();}catch(e){cmccLog("CK 捕获失败："+cmccError(e));}
+    if(cmccFeatOn("抓参",true)){try{cmccRewrite();}catch(e){cmccLog("CK 捕获失败："+cmccError(e));}}
     if(text)return{body:text};
     return undefined;
   }
