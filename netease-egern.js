@@ -6,10 +6,10 @@
 // MaYIHEI/paperclip netease.js，MIT），每请求 6 秒硬限时含读正文、直连绕代理，
 // 整轮 70 秒截止、75 秒硬收尾，模块 timeout 90 在最外层。任何一步挂住都只丢
 // 那一步，核心签到先跑先落盘，绝不等到平台强杀。
-// 标记：通知标题带「独立版 v20270102a」，日志 [netease-standalone] v20270102a。
+// 标记：通知标题带「独立版 v20270102c」，日志 [netease-standalone] v20270102c。
 // CK：打开网易云进云贝中心自动抓 MUSIC_U；也会读合集旧存 netease_cookie。
 // 抓到不再重复抓（同 token 跳过），失效才提示重抓。无刷新接口，如实标重抓。
-const VER = "v20270102a";
+const VER = "v20270102c";
 const NAME = "网易云独立版 " + VER;
 const ACC_KEY = "netease_egern_accounts_v1";
 const LEGACY_KEY = "netease_cookie";       // 合集版旧存，兼容读
@@ -239,6 +239,9 @@ async function runAccount(S, a) {
   if (!acc) return { s: "fail", why: "账号查询无响应/超时", lines: ["❌ 账号查询:无响应，稍后手动运行一次"], gain: 0 };
   if (!acc.account || acc.code === 301) return { s: "cookie", why: "登录已失效", lines: ["🚫 登录已失效，请打开网易云进云贝中心重新抓 CK"], gain: 0 };
   const uid = acc.account.id;
+  let preBalance = null;
+  const preHome = await api(S, cookie, "/api/pointmall/point/home/core");
+  if (preHome && preHome.data && preHome.data.yunbeiBalance != null) preBalance = preHome.data.yunbeiBalance;
   const steps = [
     ["云贝签到", () => doSign(S, cookie)],
     ["VIP 签到", () => doVipSign(S, cookie)],
@@ -267,7 +270,7 @@ async function runAccount(S, a) {
     if (home && home.data && home.data.yunbeiBalance != null) balance = home.data.yunbeiBalance;
   }
   if (balance != null) lines.push("云贝余额 " + balance);
-  return { s: "ok", uid: uid, name: (acc.profile && acc.profile.nickname) || a.name || "", lines: lines, gain: gain, balance: balance, undone: undone };
+  return { s: "ok", uid: uid, name: (acc.profile && acc.profile.nickname) || a.name || "", lines: lines, gain: gain, balance: balance, preBalance: preBalance, undone: undone };
 }
 
 async function run(S) {
@@ -277,7 +280,8 @@ async function run(S) {
     return "no_ck";
   }
   // 单账号顺序跑（多账号也顺序，整轮预算封顶，不叠跑）
-  let totalGain = 0, lastBalance = null, allLines = [], anyOk = false, anyCookie = false;
+  let totalGain = 0, lastBalance = null, firstPreBalance = null, allLines = [], anyOk = false, anyCookie = false;
+  const prevDaily = sGet(S, DAILY_KEY) || {};
   for (const a of list) {
     if (left(S) < 10000 && anyOk) break;
     S.prevGain = totalGain;
@@ -286,17 +290,28 @@ async function run(S) {
     allLines = allLines.concat(r.lines);
     totalGain += r.gain || 0;
     if (r.balance != null) lastBalance = r.balance;
+    if (firstPreBalance == null && r.preBalance != null) firstPreBalance = r.preBalance;
     if (r.s === "ok") anyOk = true;
     if (r.s === "cookie") anyCookie = true;
     if (S.finished) return "aborted";
   }
-  S.countedGain = totalGain;
-  checkpoint(S, allLines, totalGain, lastBalance);
+  // 余额对账防重复累加: 本轮计入今日的云贝不超过余额实际涨幅。
+  // 红包雨按最高档估算/任务重复计数等虚增, 在这里砍掉; 余额没涨就不累加。
+  let creditedGain = totalGain;
+  const balBefore = firstPreBalance != null ? firstPreBalance
+    : (prevDaily.date === today() && prevDaily.balance != null ? prevDaily.balance : null);
+  if (lastBalance != null && balBefore != null) {
+    creditedGain = Math.max(0, Math.min(totalGain, lastBalance - balBefore));
+    if (creditedGain !== totalGain)
+      allLines.push("ℹ️ 今日获得已按余额对账:本轮实际 +" + creditedGain + " 云贝(估算 +" + totalGain + " 不重复累加)");
+  }
+  S.countedGain = creditedGain;
+  checkpoint(S, allLines, creditedGain, lastBalance);
   const daily = sGet(S, DAILY_KEY) || {};
   const todayGain = (daily.date === today() ? (daily.gain || 0) : 0);
   const secs = Math.round((Date.now() - S.startTs) / 1000);
   const head = anyOk
-    ? (totalGain > 0 ? "本轮 +" + totalGain + " 云贝 · 今日累计 +" + todayGain : "今日已签 · 今日累计 +" + todayGain)
+    ? (creditedGain > 0 ? "本轮 +" + creditedGain + " 云贝 · 今日累计 +" + todayGain : "今日已签 · 今日累计 +" + todayGain)
     : (anyCookie ? "登录已失效" : "本轮没跑成");
   finish(S, NAME + " " + head,
     allLines.join("\n") + "\n独立版 " + VER + " · 用时 " + secs + " 秒 · " + nowHM());

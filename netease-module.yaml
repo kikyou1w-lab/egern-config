@@ -1,5 +1,5 @@
 name: "网易云云贝签到（独立版）"
-description: "2027-01-02 从 Paperclip 合集拆出的独立版 v20270102a：不再 eval 上游脚本，云贝签到+VIP签到+听歌+每日任务+红包雨+抽奖+预约七步自己写，每请求6秒硬限时直连、整轮70秒截止75秒硬收尾、模块timeout90，挂哪步丢哪步绝不挂满被强杀。打开网易云进云贝中心自动抓CK（也会读合集旧存），抓到不再重复抓、失效才提示重抓（无刷新接口）。每天9/13/17/21/23点各跑一轮（红包雨时段），通知标题带独立版标记，带整宽小组件。需要开启解密（MITM）并装好证书。装了本模块后合集里的网易云已硬关，不会重复跑。"
+description: "2027-01-02 从 Paperclip 合集拆出的独立版 v20270102c：不再 eval 上游脚本，云贝签到+VIP签到+听歌+每日任务+红包雨+抽奖+预约七步自己写，每请求6秒硬限时直连、整轮70秒截止75秒硬收尾、模块timeout90，挂哪步丢哪步绝不挂满被强杀。打开网易云进云贝中心自动抓CK（也会读合集旧存），抓到不再重复抓、失效才提示重抓（无刷新接口）。每天9/13/17/21/23点各跑一轮（红包雨时段），通知标题带独立版标记，带整宽小组件。需要开启解密（MITM）并装好证书。装了本模块后合集里的网易云已硬关，不会重复跑。"
 author: "接口源自 MaYIHEI/paperclip（MIT），Egern 独立版 kikyou1w-lab"
 icon: "https://raw.githubusercontent.com/MaYIHEI/pin/refs/heads/main/app/netease.png"
 compat_arguments:
@@ -24,24 +24,24 @@ scriptings:
   - http_request:
       name: "网易云抓CK"
       match: '^https://interface3\.music\.163\.com/x?eapi/new/yunbei/task/list/all'
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-egern.js?v=20270102a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-egern.js?v=20270102c"
       body_required: false
       timeout: 10
       update_interval: 600
   - schedule:
       name: "网易云签到"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-egern.js?v=20270102a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-egern.js?v=20270102c"
       timeout: 90
       update_interval: 600
   - generic:
       name: "网易云签到-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-egern.js?v=20270102a"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-egern.js?v=20270102c"
       timeout: 90
       update_interval: 600
   - generic:
       name: "网易云今日"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-widget.js?v=20270102b"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/netease-widget.js?v=20270102c"
       timeout: 20
       update_interval: 600
 

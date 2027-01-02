@@ -1,4 +1,4 @@
-// 网易云今日小组件（独立版 v20270102b，整宽白卡，每10分钟刷新）
+// 网易云今日小组件（独立版 v20270102c，整宽白卡，每10分钟刷新）
 // 版式：一张整宽白卡铺满；每行都是 row + spacer 撑满横向，文字强制左对齐，
 // 避免 column 子项缩到内容宽后被居中（旧版左边大片空白、内容整体偏右）。
 export default async function (ctx) {
@@ -49,7 +49,10 @@ export default async function (ctx) {
 
   // 明细逐行：名称左、结果右，两列对齐
   if (isToday) {
-    (d.lines || []).slice(0, 4).forEach(l => {
+    const _all = (d.lines || []).filter(l => !/^云贝余额/.test(String(l)));
+    const _gainLines = _all.filter(l => /\+\d+/.test(String(l)));
+    const _picked = _gainLines.concat(_all.filter(l => _gainLines.indexOf(l) < 0)).slice(0, 4);
+    _picked.forEach(l => {
       const s = String(l).replace(/^[✅⚠️❌ℹ️⏭️]\s*/, '');
       const i = s.search(/[:：]/);
       if (i > 0 && i < 12) {
@@ -65,7 +68,7 @@ export default async function (ctx) {
 
   // 页脚
   rows.push(row(
-    txt('独立版 v20270102b', 11, 'semibold', '#AEAEB2'),
+    txt('独立版 v20270102c', 11, 'semibold', '#AEAEB2'),
     txt(z(t.getHours()) + ':' + z(t.getMinutes()) + ' 刷新 · 每10分钟', 11, 'semibold', '#AEAEB2')));
 
   if (ctx.widgetFamily === 'accessoryCircular') {
