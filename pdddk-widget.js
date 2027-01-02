@@ -61,6 +61,9 @@ export default async function (ctx) {
       body.push(line('消费券' + lt.note));
   } catch (_) {}
   body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
+  // 行数封顶（2027-01-02 修复组B）：body 最多 5 行，超了砍中间明细，
+  // 保今日获得大字行与刷新行，防消费券行叠加把卡片撑出 medium 高度。
+  if (body.length > 5) body = [body[0], ...body.slice(1, 4), body[body.length - 1]];
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',
       text: isToday ? (gain || '已签') : '未签', font: { size: 'caption1', weight: 'bold' } }] };

@@ -27,7 +27,7 @@ scriptings:
   - http_request:
       name: "拼多多抓CK"
       match: "^https://(m\\.pinduoduo\\.net/|api\\.pinduoduo\\.com/api/|mobile\\.yangkeduo\\.com/)"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20270101c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20270102h"
       body_required: false
       timeout: 10
       update_interval: 600
@@ -35,17 +35,17 @@ scriptings:
   - schedule:
       name: "拼多多打卡"
       cron: "* * * * *"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20270101c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20270102h"
       timeout: 300
       update_interval: 600
   - generic:
       name: "拼多多打卡-手动"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20270101c"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-egern.js?v=20270102h"
       timeout: 300
       update_interval: 600
   - generic:
       name: "拼多多今日打卡"
-      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-widget.js?v=20270102d"
+      script_url: "https://raw.githubusercontent.com/kikyou1w-lab/egern-config/main/pdddk-widget.js?v=20270102e"
       timeout: 20
       update_interval: 600
 

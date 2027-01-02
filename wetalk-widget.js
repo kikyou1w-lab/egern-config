@@ -15,11 +15,16 @@ export default async function (ctx) {
   const today = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}`;
   const isToday = d && d.date === today;
   const fmt = n => (Math.round((Number(n) || 0) * 10000) / 10000).toString();
+  // 真实状态（2027-01-02 修复组B）：按 checkinState 判已签，失败/不可签不假已签到；
+  // 无状态字段的旧记录才按今日获得兜底。
+  const signedToday = isToday && (d.checkinState
+    ? (d.checkinState === 'done' || d.checkinState === 'already')
+    : Number(d.total) > 0);
   const head = { type: 'stack', direction: 'row', alignItems: 'center', gap: 8, children: [
     { type: 'stack', direction: 'row', width: 18, height: 18, borderRadius: 5, backgroundColor: '#34C759', children: [{ type: 'spacer' }] },
     { type: 'text', text: 'WeTalk', font: { size: 16, weight: 'bold' }, textColor: '#1C1C1E', textAlign: 'left', maxLines: 1 },
     { type: 'spacer' },
-    { type: 'stack', direction: 'row', alignItems: 'center', padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: '#F2F2F7', children: [{ type: 'text', text: (isToday ? '● 已签到' : '● 未签到') + ' ' + today.slice(5), font: { size: 13, weight: 'bold' }, textColor: isToday ? '#34C759' : '#FF9500', maxLines: 1 }] },
+    { type: 'stack', direction: 'row', alignItems: 'center', padding: [5, 11, 5, 11], borderRadius: 999, backgroundColor: '#F2F2F7', children: [{ type: 'text', text: (signedToday ? '● 已签到' : (isToday ? '● 已运行' : '● 未签到')) + ' ' + today.slice(5), font: { size: 13, weight: 'bold' }, textColor: signedToday ? '#34C759' : '#FF9500', maxLines: 1 }] },
   ] };
   const _txt = (text, size, weight, color) => ({ type: 'text', text: String(text == null ? '' : text),
     font: { size: size, weight: weight }, textColor: color, textAlign: 'left', maxLines: 1, minScale: 0.7 });
@@ -50,15 +55,25 @@ export default async function (ctx) {
   if (!d) {
     body = [big('今日获得', '未签到', '#FF9500'), line(hasCK ? 'CK已抓到·今日未签到' : '请先抓CK'), line('窗口 06:47 起随机3次')];
   } else if (isToday) {
-    body = [big('今日获得 · ' + d.date.slice(5), '+' + fmt(d.total) + ' Coins', '#34C759'),
+    const total = Number(d.total) || 0;
+    body = [big('今日获得 · ' + d.date.slice(5), '+' + fmt(total) + ' Coins', total > 0 ? '#34C759' : '#FF9500'),
       line('签到 ' + fmt(d.checkin) + ' / 视频 ' + fmt(d.video)),
-      line('余额 ' + (d.balance == null ? '-' : fmt(d.balance)) + ' Coins')];
+      line('余额 ' + (d.balance == null ? '-' : fmt(d.balance)) + ' Coins' + (d.runs ? ' · 今日跑 ' + d.runs + ' 轮' : ''))];
+    // 失败/不可领原因常显，不藏失败（行数封顶见下方 slice）
+    const parts = [];
+    if (d.checkinState === 'error' || d.checkinState === 'notallow')
+      parts.push('签到：' + (d.checkinReason || '未完成'));
+    if (d.videoReason && (d.videoState === 'error' || d.videoState === 'notallow' || d.videoState === 'none'))
+      parts.push('视频：' + d.videoReason);
+    if (parts.length) body.push(line(parts.join('；')));
+    else if (!signedToday && !(total > 0)) body.push(line('本轮未到账奖励，等待补跑'));
   } else {
     body = [big('今日未签', '等随机签到', '#FF9500'),
       line('最近获得 ' + d.date.slice(5) + '：+' + fmt(d.total) + ' Coins'),
       line('余额 ' + (d.balance == null ? '-' : fmt(d.balance)) + ' Coins')];
   }
   body.push(line('刷新时间 ' + z(t.getHours()) + ':' + z(t.getMinutes()) + ' · 每10分钟刷新'));
+  if (body.length > 5) body = [body[0], ...body.slice(1, 4), body[body.length - 1]]; // 行数封顶5行
   if (ctx.widgetFamily === 'accessoryCircular') {
     return { type: 'widget', refreshAfter, children: [{ type: 'text',
       text: isToday ? '+' + fmt(d.total) : '未签', font: { size: 'caption1', weight: 'bold' } }] };

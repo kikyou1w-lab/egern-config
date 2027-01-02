@@ -4,6 +4,7 @@
 // $prefs -> ctx.storage，$notify -> ctx.notify。CK 通知只首次弹、重复更新静默。
 // 用法：装模块、开解密信任证书，打开拼多多进百亿补贴会员打卡页抓 CK；每天 8:18 自动打卡+消费券点亮，抽奖日跳过。
 // 保留自有修复：CK 先签后刷新、超时限时、节流锁、小组件、签到时间参数。
+// 2027-01-02 修复组B：已有完整CK不覆盖（失效标记后才重抓）、回存前重读合并防冲新CK、打卡+点亮通知合并一条。
 const PDD_NAME = "拼多多打卡";
 const PDD_STATE_KEY = "pdd_egern_state_v1";
 const PDD_API_BASE = "https://m.pinduoduo.net/proxy/api/api";
@@ -33,12 +34,79 @@ function pddHeader(headers, name) {
 
 let CTX = null;
 function pddLoad() {
-    try { const obj = CTX.storage.getJSON(PDD_STATE_KEY); return obj && typeof obj === "object" ? obj : {}; }
-    catch (e) { return {}; }
+    try {
+        const obj = CTX.storage.getJSON(PDD_STATE_KEY);
+        const st = obj && typeof obj === "object" ? obj : {};
+        // 记住读入时的 token/更新时间作回存合并基线（不可枚举，不进存储）
+        try {
+            Object.defineProperty(st, "_baseToken", { value: st.token || "", writable: true, enumerable: false });
+            Object.defineProperty(st, "_baseUpdatedAt", { value: st.updatedAt || 0, writable: true, enumerable: false });
+        } catch (e) {}
+        return st;
+    } catch (e) { return {}; }
 }
 function pddSave(state) { CTX.storage.setJSON(PDD_STATE_KEY, state); }
-function pddNotify(title, body) {
+// CK 完整判定与失效标记（2027-01-02 修复组B）：已有完整 CK（token+uid）时
+// 抓包不覆盖凭证字段，只更新页面/点亮参数；鉴权失效且自动刷新也失败后
+// 打 ckInvalid 标记，才允许重抓覆盖，重抓成功或任务跑通即清标记。
+function pddCkComplete(st) { return !!(st && st.token && st.uid); }
+function pddMarkCkInvalid() {
+    try {
+        const cur = pddLoad();
+        if (!cur.ckInvalid) {
+            cur.ckInvalid = true;
+            cur.ckInvalidAt = Date.now();
+            cur.updatedAt = Date.now();
+            pddSave(cur);
+        }
+    } catch (e) {}
+}
+function pddClearCkInvalidOn(st) { if (st) { st.ckInvalid = false; delete st.ckInvalidAt; } }
+// 回存前重读合并（2027-01-02 修复组B）：任务跑几分钟期间抓包可能已存入新 CK，
+// 直接 pddSave(旧 st) 会把新 CK 冲回旧值。回存时重读最新存储：期间 token 变了
+// （且不是本任务刷新出来的）以最新凭证/页面参数为准，只合并本任务的运行结果字段；
+// 期间只打了失效标记也保留标记，不被旧 st 清掉。
+const PDD_CK_FIELDS = ["token", "cookies", "apiCookies", "uid", "uin", "etag", "antiToken", "ua", "ckInvalid", "ckInvalidAt"];
+const PDD_PAGE_FIELDS = ["pageUrl", "bsPageUrl", "lightEncrypt", "lightAccessFrom", "accessFrom", "lightPageSeenAt"];
+function pddSaveMerged(st) {
+    try {
+        const cur = pddLoad();
+        const baseToken = st._baseToken;
+        const baseUpdated = st._baseUpdatedAt || 0;
+        const merged = Object.assign({}, st);
+        const externalNewCk = !!(cur.token && baseToken !== undefined && cur.token !== baseToken && cur.token !== st.token);
+        const externalMark = !!(cur.updatedAt && baseUpdated && cur.updatedAt > baseUpdated
+            && cur.token && cur.token === st.token && !!cur.ckInvalid !== !!st.ckInvalid);
+        if (externalNewCk || externalMark) {
+            PDD_CK_FIELDS.forEach(k => { if (cur[k] !== undefined) merged[k] = cur[k]; else delete merged[k]; });
+            PDD_PAGE_FIELDS.forEach(k => { if (cur[k] !== undefined) merged[k] = cur[k]; });
+            merged.updatedAt = Math.max(cur.updatedAt || 0, st.updatedAt || 0);
+            pddLog("回存前发现期间已更新 CK，合并保留最新 CK 不覆盖");
+        }
+        pddSave(merged);
+        Object.keys(merged).forEach(k => { st[k] = merged[k]; });
+        try { st._baseToken = merged.token || ""; st._baseUpdatedAt = merged.updatedAt || 0; } catch (e) {}
+        return merged;
+    } catch (e) { pddSave(st); return st; }
+}
+// 通知合并（2027-01-02 修复组B）：打卡与消费券点亮在同一轮里各弹一条是双弹，
+// 任务期间通知先排队，收尾合并成一条发；抓 CK 等任务外通知照常即时弹。
+let PDD_NOTIFY_QUEUE = null;
+function pddNotifyNow(title, body) {
     try { CTX.notify({ title: PDD_NAME + " " + title, body: body || "", sound: true, duration: 8 }); } catch (e) {}
+}
+function pddNotify(title, body) {
+    if (PDD_NOTIFY_QUEUE) { PDD_NOTIFY_QUEUE.push({ title: title, body: body || "" }); return; }
+    pddNotifyNow(title, body);
+}
+function pddFlushNotify() {
+    const q = PDD_NOTIFY_QUEUE;
+    PDD_NOTIFY_QUEUE = null;
+    if (!q || !q.length) return;
+    if (q.length === 1) { pddNotifyNow(q[0].title, q[0].body); return; }
+    const title = q.map(x => x.title).join(" · ");
+    const body = q.map(x => "【" + x.title + "】" + (x.body ? "\n" + x.body : "")).join("\n——————\n");
+    pddNotifyNow(title.length > 40 ? "打卡结果" : title, body);
 }
 // 失败通知每日节流(审计): 定时同类失败每天最多弹1次,手动照常弹
 function pddNotifyFail(title, body) {
@@ -156,6 +224,30 @@ function pddCaptureRequest(req) {
     const url = String((req && req.url) || "");
     const headers = (req && req.headers) || {};
     const st = pddLoad();
+    const oldInvalid = !!st.ckInvalid;
+    if (pddCkComplete(st) && !st.ckInvalid) {
+        // 已有完整 CK 且未打失效标记：凭证字段（token/cookie/uid/etag/anti-token）
+        // 一律不覆盖，只更新页面与消费券点亮参数，防随手请求把好 CK 冲坏。
+        let dirty0 = false;
+        const referer0 = pddHeader(headers, "referer").trim();
+        if (referer0 && /xbrand_points_landing|tandy_vase/i.test(referer0) && referer0 !== st.pageUrl) { st.pageUrl = referer0; dirty0 = true; }
+        const urlQuery0 = pddParseQuery(url);
+        const refQuery0 = pddParseQuery(referer0);
+        if (urlQuery0.access_from && urlQuery0.access_from !== st.accessFrom) { st.accessFrom = urlQuery0.access_from; dirty0 = true; }
+        if (!/^https?:\/\/api\.pinduoduo\.com\//i.test(url) && /m\.pinduoduo\.net/i.test(url) && /brand_activity_subsidy\.html/i.test(url) && /[?&]home_rec_goods=/i.test(url) && url !== st.bsPageUrl) { st.bsPageUrl = url; dirty0 = true; }
+        const lightByUrl0 = /(?:[?&]__rp_name=xbrand_special_sale(?:&|$)|xbrand_special_sale\.html)/i.test(url);
+        const lightByRef0 = /(?:[?&]__rp_name=xbrand_special_sale(?:&|$)|xbrand_special_sale\.html)/i.test(referer0);
+        if (lightByUrl0 || lightByRef0) {
+            const encrypt0 = (lightByUrl0 && urlQuery0.encrypt_access_from) || (lightByRef0 && refQuery0.encrypt_access_from) || "";
+            if (encrypt0 && encrypt0 !== st.lightEncrypt) { st.lightEncrypt = encrypt0; dirty0 = true; }
+            const accessFrom0 = (lightByUrl0 && urlQuery0.access_from) || (lightByRef0 && refQuery0.access_from) || "";
+            if (accessFrom0 && accessFrom0 !== st.lightAccessFrom) { st.lightAccessFrom = accessFrom0; dirty0 = true; }
+            const now0 = Date.now();
+            if (!st.lightPageSeenAt || now0 - st.lightPageSeenAt > 86400000) { st.lightPageSeenAt = now0; dirty0 = true; }
+        }
+        if (dirty0) { st.updatedAt = Date.now(); pddSaveMerged(st); }
+        return;
+    }
     const isApiHost = /^https?:\/\/api\.pinduoduo\.com\//i.test(url);
     const bucketName = isApiHost ? "apiCookies" : "cookies";
     if (!st[bucketName] || typeof st[bucketName] !== "object") st[bucketName] = {};
@@ -233,13 +325,14 @@ function pddCaptureRequest(req) {
     }
 
     const tokenChanged = !!(st.token && st.token !== oldToken);
+    if (pddCkComplete(st)) pddClearCkInvalidOn(st); // 抓到完整 CK 清失效标记
     if (dirty) {
         st.updatedAt = Date.now();
-        pddSave(st);
+        pddSave(st); // 抓包是最新凭证来源，直接存（任务回存才走合并防冲）
         if (tokenChanged) {
             pddLog("CK 已" + (oldToken ? "更新" : "获取") + "，Cookie 项数=" + Object.keys(st.cookies || {}).length + "，anti-token=" + (st.antiToken ? "有" : "无"));
-            if (!oldToken) pddNotify("CK 获取成功", "登录凭证已自动保存，每日自动打卡");
-            // 重复更新静默，不弹通知防刷屏
+            if (!oldToken || oldInvalid) pddNotify(oldInvalid ? "CK 已更新" : "CK 获取成功", "登录凭证已自动保存，每日自动打卡");
+            // 其余重复更新静默，不弹通知防刷屏
         }
     }
 }
@@ -384,7 +477,7 @@ async function pddRefreshToken(st) {
     let budget;
     try { budget = pddRequestBudgetMs("CK 刷新请求"); }
     catch (e) { pddLog("CK 自动刷新跳过：" + pddError(e)); return false; }
-    st.lastRefreshAttempt = now; pddSave(st);
+    st.lastRefreshAttempt = now; pddSaveMerged(st);
     const oldToken = st.token;
     try {
         const headers = {
@@ -418,7 +511,7 @@ async function pddRefreshToken(st) {
         const r = (json.result && typeof json.result === "object") ? json.result : json;
         if (r.uid) st.uid = String(r.uid);
         if (r.uin) st.uin = String(r.uin);
-        st.lastRefreshAt = now; st.updatedAt = now; pddSave(st);
+        st.lastRefreshAt = now; st.updatedAt = now; pddClearCkInvalidOn(st); pddSaveMerged(st);
         pddLog("CK 自动刷新成功");
         return true;
     } catch (e) { pddLog("CK 自动刷新异常：" + pddError(e)); return false; }
@@ -453,6 +546,7 @@ async function pddSignCron() {
         }
         if (pddIsAuthFail(indexRes.json)) {
             pddAuthFailed = true;
+            pddMarkCkInvalid(); // 失效标记后才允许重抓覆盖
             pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
             return;
         }
@@ -471,21 +565,23 @@ async function pddSignCron() {
         pddNotify("今日已打卡", pddSummary(before) || "明日可继续打卡"); pddSaveDaily("已打卡（增量未知）", "已打卡", pddSummary(before).replace(/\n/g," · "));
         st.lastRunDate = pddToday();
         st.lastResult = "signed";
-        pddSave(st);
+        pddClearCkInvalidOn(st); // 接口能通说明 CK 有效
+        pddSaveMerged(st);
         return;
     }
     if (before.state === "draw") {
         pddSaveDaily("抽奖日已跳过", "抽奖日", pddSummary(before).replace(/\n/g," · ")); pddNotify("今日为打卡抽奖日", "已跳过，不自动抽奖" + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
         st.lastRunDate = pddToday();
         st.lastResult = "draw";
-        pddSave(st);
+        pddClearCkInvalidOn(st);
+        pddSaveMerged(st);
         return;
     }
     if (before.state !== "can") {
         pddNotifyFail("今日暂不可打卡", (before.hasSignModule ? "未找到可打卡状态" : "页面未返回打卡模块") + (pddSummary(before) ? "\n" + pddSummary(before) : ""));
         st.lastRunDate = pddToday();
         st.lastResult = "unknown";
-        pddSave(st);
+        pddSaveMerged(st);
         return;
     }
 
@@ -510,7 +606,7 @@ async function pddSignCron() {
                         pddSaveDaily("已打卡（增量未知）", "已打卡", pddSummary(info).replace(/\n/g, " · "));
                         st.lastRunDate = pddToday();
                         st.lastResult = "signed";
-                        pddSave(st);
+                        pddSaveMerged(st);
                         return;
                     }
                     if (info.state === "can") {
@@ -522,6 +618,7 @@ async function pddSignCron() {
         }
         if (!recovered) {
             pddAuthFailed = true;
+            pddMarkCkInvalid(); // 失效标记后才允许重抓覆盖
             pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
             return;
         }
@@ -534,7 +631,7 @@ async function pddSignCron() {
             pddSaveDaily("已打卡（增量未知）", "已打卡", pddSummary(before).replace(/\n/g, " · "));
             st.lastRunDate = pddToday();
             st.lastResult = "signed";
-            pddSave(st);
+            pddSaveMerged(st);
             return;
         }
         pddNotifyFail(pddIsRisk(signRes.json) ? "打卡被风控" : "打卡失败", (code !== null ? "错误码：" + code + "\n" : "") + msg);
@@ -568,7 +665,8 @@ async function pddSignCron() {
 
     st.lastRunDate = pddToday();
     st.lastResult = "signed";
-    pddSave(st);
+    pddClearCkInvalidOn(st);
+    pddSaveMerged(st);
 }
 
 // ===== v1.2.0 消费券自动点亮（移植上游，请求/等待套自有限时）=====
@@ -619,7 +717,7 @@ async function pddRefreshLightEncrypt(st) {
     const res = await pddFetchPage(st.bsPageUrl, st);
     if (!res || res.status !== 200) return "";
     const enc = pddExtractLightEncrypt(res.body);
-    if (enc && enc !== st.lightEncrypt) { st.lightEncrypt = enc; pddSave(st); }
+    if (enc && enc !== st.lightEncrypt) { st.lightEncrypt = enc; pddSaveMerged(st); }
     return enc || "";
 }
 function pddLightUnwrap(json) {
@@ -669,7 +767,7 @@ function pddLightProgress(idx) {
 function pddMarkLight(result, note) {
     try {
         const st = pddLoad();
-        st.lightRunDate = pddToday(); st.lightResult = result; pddSave(st);
+        st.lightRunDate = pddToday(); st.lightResult = result; pddSaveMerged(st);
         // 点亮结果独立落盘(审计): 打卡未收尾/无daily时小组件也能看到,不依附daily.extra
         const t=new Date(); const z=n=>String(n).padStart(2,"0");
         CTX.storage.setJSON(PDD_LIGHT_KEY,{date:pddToday(),result:result,note:note||"",
@@ -838,7 +936,7 @@ async function pddCron() {
             try { await pddLightUpCron(); }
             catch (e) { pddLog("刷新后点亮异常：" + pddError(e)); }
         }
-        if (pddAuthFailed) pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK");
+        if (pddAuthFailed) { pddMarkCkInvalid(); pddNotifyFail("拼多多 CK 已失效", "自动刷新也失败，请打开拼多多 App 或百亿补贴会员打卡页一次，自动捕获新的 CK"); }
     }
 }
 
@@ -923,6 +1021,7 @@ export default async function (ctx) {
         if (isCron) {
             try { CTX.storage.setJSON(PDD_ATTEMPT_KEY, { ts: Date.now(), date: pddToday() }); } catch (_) {}
         }
+        PDD_NOTIFY_QUEUE = []; // 本轮打卡+点亮通知排队，收尾合并一条
         await pddWithTimeout(pddCron(), PDD_INTERNAL_DEADLINE_MS, "打卡整体");
     } catch (e) {
         pddLog("cron 异常：" + pddError(e));
@@ -935,6 +1034,7 @@ export default async function (ctx) {
             pddNotifyFail("打卡异常", pddError(e));
         }
     } finally {
+        pddFlushNotify(); // 合并本轮通知只弹一条（含超时/异常通知）
         PDD_DEADLINE_AT = 0;
         if (!keepLock) pddReleaseLock(lockId);
     }

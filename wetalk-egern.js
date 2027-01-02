@@ -4,7 +4,7 @@
 // $task.fetch -> ctx.http.get，$prefs -> ctx.storage，$notify -> ctx.notify。
 // 差异：圈X默认 Proxy 策略在 Egern 无同名策略，改为不指定 policy 跟随规则分流，
 // 被服务端拒(100008)后切 DIRECT 直连并记住，与原脚本兜底逻辑一致。
-// 用法：装模块、开解密信任证书，打开 WeTalk 进「我的」页抓 CK；每天随机3次签到+5次视频。CK自动刷新：首次抓一次，之后任意接口请求静默更新，过期自动调getProfile刷新并重试，失败才提示重抓。
+// 用法：装模块、开解密信任证书，打开 WeTalk 进「我的」页抓 CK；每天随机3次签到+5次视频。CK规则（2027-01-02 修复组B）：已有完整CK不覆盖，鉴权失效并自动刷新失败后打失效标记才允许重抓覆盖；过期自动调getProfile刷新并重试。签到/视频真实状态落盘，失败轮次不记完成、30分钟后可补跑（鉴权失效静默2小时）。
 function MD5(string) {
   function RotateLeft(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
   function AddUnsigned(lX, lY) {
@@ -130,16 +130,21 @@ function wtError(err) {
 function wtNotify(ctx, title, body) {
   try { ctx.notify({ title: WT_NAME + ' ' + title, body: body || '', sound: true, duration: 8 }); } catch (_) {}
 }
-// 定时任务通知每天只弹一次（2026-12-25 老板要求）：当天第一次实际运行弹，后面静默，第二天重置。
+// 定时通知名额（2026-12-25 老板要求每天只弹一次；2027-01-02 修复组B拆分）：
+// 成功名额与失败名额分开各每天一次——失败/无CK只占失败名额，不占成功名额，
+// 后面轮次补跑成功了还能弹成功通知（旧版无CK会把成功名额占掉）。
+// 换 v2 键：旧键可能已被今天的无CK/失败占掉，不再沿用。
 // 手动运行不走此门、照常弹；抓 CK / 存邀请码通知不受影响。
-const WT_NOTIFY_DATE = 'wetalk_egern_notify_date_v1';
-function wtClaimDailyNotify(ctx) {
+const WT_NOTIFY_SUCCESS_DATE = 'wetalk_egern_notify_success_v2';
+const WT_NOTIFY_FAIL_DATE = 'wetalk_egern_notify_fail_v2';
+function wtClaimNotify(ctx, ok) {
   try {
     const now = new Date();
     const z = n => String(n).padStart(2, '0');
     const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
-    if (ctx.storage.get(WT_NOTIFY_DATE) === today) return false;
-    ctx.storage.set(WT_NOTIFY_DATE, today);
+    const key = ok ? WT_NOTIFY_SUCCESS_DATE : WT_NOTIFY_FAIL_DATE;
+    if (ctx.storage.get(key) === today) return false;
+    ctx.storage.set(key, today);
     return true;
   } catch (_) { return true; } // 存储异常时宁可弹，别漏重要结果
 }
@@ -147,6 +152,33 @@ function wtLoad(ctx) {
   try { return ctx.storage.getJSON(WT_STORE) || {}; } catch (_) { return {}; }
 }
 function wtSave(ctx, store) { ctx.storage.setJSON(WT_STORE, store); }
+// CK 完整判定与失效标记（2027-01-02 修复组B）：已有完整 CK 时抓包一律不覆盖
+// （完整/残缺请求、响应合并都一样）；只有任务鉴权失效且自动刷新也失败、
+// 打上 ckInvalid 标记后，才允许重抓覆盖，重抓成功或任务跑通即清标记。
+// 标记回写都重读最新存储只改标记字段，不整表回写防冲新 CK。
+function wtCkComplete(account) {
+  return !!(account && account.raw && account.raw.callpin && account.raw.uniquedeviceid && account.raw.email);
+}
+function wtMarkCkInvalid(ctx, id) {
+  try {
+    const fresh = wtLoad(ctx);
+    if (fresh[id] && !fresh[id].ckInvalid) {
+      fresh[id].ckInvalid = true;
+      fresh[id].ckInvalidAt = Date.now();
+      wtSave(ctx, fresh);
+    }
+  } catch (_) {}
+}
+function wtClearCkInvalid(ctx, id) {
+  try {
+    const fresh = wtLoad(ctx);
+    if (fresh[id] && fresh[id].ckInvalid) {
+      delete fresh[id].ckInvalid;
+      delete fresh[id].ckInvalidAt;
+      wtSave(ctx, fresh);
+    }
+  } catch (_) {}
+}
 function wtSleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 // 整轮时限(2027-01-01 补残留): 随机等待+视频间隔+请求叠加曾无总预算,
 // 现在整轮540秒先于模块600收尾, 睡眠与单请求都按剩余预算封顶。
@@ -218,20 +250,25 @@ async function wtRequest(ctx, account, path, extra) {
   return obj.result !== undefined ? obj.result : obj;
 }
 
+function wtSavePolicy(ctx, id, policy) {
+  // 只回写 policy 一个字段并重读最新存储：整表回写会把任务期间抓到的新 CK 冲掉
+  try {
+    const fresh = wtLoad(ctx);
+    if (fresh[id]) { fresh[id].policy = policy; wtSave(ctx, fresh); }
+  } catch (_) {}
+}
 async function wtBalance(ctx, id, account, store) {
   if (account.policy) return wtRequest(ctx, account, 'queryBalanceAndBonus');
   try {
     const result = await wtRequest(ctx, account, 'queryBalanceAndBonus');
     account.policy = 'rules';
-    store[id].policy = 'rules';
-    wtSave(ctx, store);
+    wtSavePolicy(ctx, id, 'rules');
     return result;
   } catch (e) {
     if (e.code !== 100008) throw e;
     account.policy = 'direct';
     const result = await wtRequest(ctx, account, 'queryBalanceAndBonus');
-    store[id].policy = 'direct';
-    wtSave(ctx, store);
+    wtSavePolicy(ctx, id, 'direct');
     return result;
   }
 }
@@ -266,11 +303,22 @@ function wtMergeRefreshFields(account, result) {
 }
 async function wtRefreshCK(ctx, id, account, store) {
   try {
+    const beforeRaw = Object.assign({}, account.raw);
     const result = await wtRequest(ctx, account, 'getProfile');
     wtMergeRefreshFields(account, result);
     account.updatedAt = Date.now();
-    store[id] = account;
-    wtSave(ctx, store);
+    // 只把刷新真正改动的字段合并回最新存储，不整账号回写冲掉期间抓到的新 CK
+    const fresh = wtLoad(ctx);
+    if (fresh[id]) {
+      Object.keys(account.raw).forEach(k => {
+        if (account.raw[k] !== beforeRaw[k]) fresh[id].raw[k] = account.raw[k];
+      });
+      fresh[id].updatedAt = account.updatedAt;
+      if (account.policy) fresh[id].policy = account.policy;
+      delete fresh[id].ckInvalid; // getProfile 能通说明 CK 还活着，清失效标记
+      delete fresh[id].ckInvalidAt;
+      wtSave(ctx, fresh);
+    }
     console.log('[wetalk] CK 自动刷新成功：' + (account.label || id));
     return true;
   } catch (e) {
@@ -282,7 +330,13 @@ async function wtRefreshCK(ctx, id, account, store) {
 async function wtExecute(ctx, id, account, store) {
   const label = account.label || id;
   const messages = [];
+  // 真实状态（2027-01-02 修复组B）：签到/视频各自记状态与原因落盘，
+  // 不再把「不可签到」一律说成今日已完成、不再内部出错也算整轮成功。
+  // progress 随鉴权错误一起抛出，刷新重试/落账时已领部分不丢、不重复记。
+  const progress = { checkin: 0, video: 0, balance: null,
+    checkinState: '', checkinReason: '', videoState: '', videoReason: '', videoOK: 0 };
   const before = await wtBalance(ctx, id, account, store);
+  progress.balance = (before.balance === undefined || before.balance === null) ? null : Number(before.balance);
   messages.push(`出口：${account.policy === 'direct' ? '直连' : '规则分流'}`);
   messages.push(`余额：${before.balance} Coins`);
   let checkinCoins = 0;
@@ -290,39 +344,85 @@ async function wtExecute(ctx, id, account, store) {
     try {
       const result = await wtRequest(ctx, account, 'checkIn');
       checkinCoins = Number(wtAmount(result, before.checkinbonus)) || 0;
+      progress.checkin = checkinCoins;
+      progress.checkinState = 'done';
+      const hint = result && typeof result.bonusHint === 'string' ? result.bonusHint.replace(/\s+/g, ' ').trim() : '';
+      progress.checkinReason = hint || (checkinCoins > 0 ? '' : '签到成功但接口未返回奖励金额');
       wtSaveDaily(ctx, checkinCoins, 0, null); // 增量落盘:中途失败已领部分不漏记
-      messages.push(`签到：成功，+${checkinCoins} Coins`);
-    } catch (e) { messages.push(`签到：${wtError(e)}`); }
-  } else messages.push(`签到：${before.notallowcheckinreason || '今日已完成'}`);
+      messages.push(`签到：成功，+${checkinCoins} Coins${hint ? '（' + hint + '）' : ''}`);
+    } catch (e) {
+      progress.checkinState = 'error';
+      progress.checkinReason = wtError(e);
+      if (wtIsAuthError(e)) { e.wtProgress = progress; throw e; } // 交上层刷新重试，不在失效 CK 上继续刷视频
+      messages.push(`签到：${wtError(e)}`);
+    }
+  } else {
+    const reason = before.notallowcheckinreason || '';
+    // 只有原因明确是已签才记已完成；其余不可签到如实报原因，不假已签到
+    progress.checkinState = /已签|已完成|签过|already/i.test(reason) ? 'already' : 'notallow';
+    progress.checkinReason = reason || '当前不可签到（接口未返回原因）';
+    messages.push(`签到：${progress.checkinReason}`);
+  }
   let videoOK = 0;
   let videoCoins = 0;
+  let videoPartial = false;
   if (before.isallowvideobonus === false) {
-    messages.push(`视频：${before.notallowvideobonusreason || '当前不可领取，跳过无效请求'}`);
+    progress.videoState = 'notallow';
+    progress.videoReason = before.notallowvideobonusreason || '当前不可领取';
+    messages.push(`视频：${progress.videoReason}，跳过无效请求`);
   } else for (let i = 1; i <= WT_VIDEO_COUNT; i++) {
+    if (wtRemainingMs() < 45000) { videoPartial = true; messages.push(`视频：接近任务时限，提前收尾（已完成 ${videoOK}/5）`); break; }
     try {
       const result = await wtRequest(ctx, account, 'videoBonus');
       const amount = Number(wtAmount(result, before.videobonus)) || 0;
       videoOK++;
       videoCoins += amount;
+      progress.video = videoCoins;
+      progress.videoOK = videoOK;
       wtSaveDaily(ctx, 0, amount, null); // 每视频增量落盘
       messages.push(`视频 ${i}/5：+${amount} Coins`);
     } catch (e) {
+      progress.videoState = 'error';
+      progress.videoReason = wtError(e);
+      if (wtIsAuthError(e)) { e.wtProgress = progress; throw e; }
       messages.push(`视频 ${i}/5：${wtError(e)}`);
       break;
     }
     if (i < WT_VIDEO_COUNT) await wtSleepCapped(18000 + Math.floor(Math.random() * 29000), 60000); // 视频间隔18~47秒随机
   }
+  if (!progress.videoState) {
+    progress.videoState = videoPartial ? 'partial' : (videoOK > 0 ? 'done' : 'none');
+    if (videoPartial) progress.videoReason = '接近任务时限提前收尾，等待补跑';
+    if (videoOK > 0 && !(videoCoins > 0)) progress.videoReason = '视频接口未返回奖励金额';
+    else if (!videoOK) progress.videoReason = progress.videoReason || '本轮视频未领取成功';
+  }
   messages.push(`视频合计：成功 ${videoOK}/5，+${videoCoins.toFixed(4)} Coins`);
   const code = ctx.storage.get(WT_INVITER) || '';
-  if (before.canSetInviter && code) {
+  if (before.canSetInviter && code && wtRemainingMs() > 30000) {
     try { await wtRequest(ctx, account, 'setInviter', { inviteCode: code }); messages.push('邀请码：回填成功'); }
     catch (e) { messages.push(`邀请码：${wtError(e)}`); }
   }
-  const after = await wtRequest(ctx, account, 'queryBalanceAndBonus');
-  const delta = Number(after.balance) - Number(before.balance);
-  messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
-  wtSaveDaily(ctx, 0, 0, after.balance);
-  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: after.balance };
+  // 最后一查余额只是锦上添花：失败用期初余额+已领奖励估算，不拖垮整轮落账
+  let finalBalance = Number(before.balance) + checkinCoins + videoCoins;
+  if (wtRemainingMs() > 8000) {
+    try {
+      const after = await wtRequest(ctx, account, 'queryBalanceAndBonus');
+      finalBalance = after.balance;
+      const delta = Number(after.balance) - Number(before.balance);
+      messages.push(`最新余额：${after.balance} Coins（${delta >= 0 ? '+' : ''}${delta.toFixed(4)}）`);
+    } catch (e) {
+      messages.push(`最新余额：查询失败（${wtError(e)}），按已领奖励估算 ${finalBalance.toFixed(4)} Coins`);
+    }
+  } else {
+    messages.push(`最新余额：接近任务时限未查询，按已领奖励估算 ${finalBalance.toFixed(4)} Coins`);
+  }
+  progress.balance = (finalBalance === undefined || finalBalance === null || isNaN(Number(finalBalance))) ? null : Number(finalBalance);
+  wtSaveDaily(ctx, 0, 0, progress.balance);
+  // 整轮成功口径：签到已完成（本轮签/此前已签）且视频领到或明确不可领；
+  // 任一出错/不可签到都算失败轮次，随机轮次不记完成、后面可补跑。
+  const ok = (progress.checkinState === 'done' || progress.checkinState === 'already')
+    && (progress.videoState === 'done' || progress.videoState === 'notallow');
+  return { text: `${label}\n${messages.join('\n')}`, checkin: checkinCoins, video: videoCoins, balance: finalBalance, progress, ok };
 }
 
 // 随机签到（2026-12-25 老板要求：每天3次、随机时间、每天不重样）：
@@ -330,6 +430,8 @@ async function wtExecute(ctx, id, account, store) {
 // cron 只负责每10分钟左右醒来核对：没到点直接退出（不发请求、不弹通知），
 // 到点了再随机等一会儿才真正签到。手动运行不走随机门、立即执行。
 const WT_PLAN = 'wetalk_egern_random_plan_v1';
+const WT_WINDOW_END_MIN = 1422; // 窗口结束 23:42（分钟），过后当天不再补跑
+const WT_RUN_STATE = 'wetalk_egern_run_state_v1'; // 鉴权静默等节流状态
 function wtRandomGatePlan(now, ctx) {
   const z = n => String(n).padStart(2, '0');
   const date = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
@@ -337,36 +439,76 @@ function wtRandomGatePlan(now, ctx) {
   let start = 407; // 窗口开始（分钟），可由模块参数签到小时/分钟改
   try { const h=parseInt(ctx&&ctx.env&&ctx.env['签到小时'],10), m=parseInt(ctx&&ctx.env&&ctx.env['签到分钟'],10);
     if (h>=0&&h<=23&&m>=0&&m<=59) start=h*60+m; } catch(_){}
-  const end = 1422; // 窗口结束（分钟）
-  if (nowMin > start) start = Math.min(nowMin + 3, end - 30); // 中途装上/开机：剩余时段内摊开3次
-  const seg = (end - start) / 3;
+  const end = WT_WINDOW_END_MIN;
+  start = Math.min(start, end - 90); // 参数填到深夜也不让窗口倒挂
+  if (nowMin > start) start = nowMin + 3; // 中途装上/开机：从现在起摊开
+  const remaining = end - start;
+  const slots = remaining >= 240 ? 3 : (remaining >= 120 ? 2 : 1); // 晚间中途生成按剩余时段缩减轮次
+  const seg = remaining / slots;
   const times = [];
-  for (let i = 0; i < 3; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
-  return { date, times, done: times.map(() => false) };
+  for (let i = 0; i < slots; i++) times.push(start + seg * i + seg * (0.12 + Math.random() * 0.76));
+  return { date, times, done: times.map(() => false), claimed: times.map(() => 0), retryAfter: times.map(() => 0) };
 }
+// 返回认领到的轮次下标；-1=没到点/补跑节流中/今日已跑完/窗口已过（静默退出）；
+// -2=随机门异常，直接执行不漏签。认领只记 claimed 不记 done：
+// 任务真正成功才记完成，失败轮次清认领并设 retryAfter，30 分钟后同一轮可补跑
+// （鉴权失效静默 2 小时防反复刷失效 CK）；旧版先记 done 再跑，失败就白丢一轮。
 async function wtRandomGate(ctx) {
   try {
     const now = new Date();
     const z = n => String(n).padStart(2, '0');
     const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
+    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    if (nowMin > WT_WINDOW_END_MIN) return -1;
+    try {
+      const st = ctx.storage.getJSON(WT_RUN_STATE);
+      if (st && st.date === today && st.authBlockedUntil && Date.now() < st.authBlockedUntil) return -1;
+    } catch (_) {}
     let plan = null;
     try { plan = ctx.storage.getJSON(WT_PLAN); } catch (_) {}
-    if (!plan || plan.date !== today || !Array.isArray(plan.times) || plan.times.length !== 3) {
+    if (!plan || plan.date !== today || !Array.isArray(plan.times) || !plan.times.length || plan.times.length > 3) {
       plan = wtRandomGatePlan(now, ctx);
       ctx.storage.setJSON(WT_PLAN, plan);
       console.log('[wetalk] 今日随机签到时间：' + plan.times.map(t => z(Math.floor(t / 60)) + ':' + z(Math.floor(t % 60))).join(' '));
     }
-    const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    if (!Array.isArray(plan.done)) plan.done = plan.times.map(() => false);
+    if (!Array.isArray(plan.claimed)) plan.claimed = plan.times.map(() => 0);
+    if (!Array.isArray(plan.retryAfter)) plan.retryAfter = plan.times.map(() => 0);
     const idx = plan.done.findIndex(d => !d);
-    if (idx < 0 || plan.times[idx] > nowMin) return false; // 没到点，静默退出
-    plan.done[idx] = true; // 先记账防重复触发，再随机等一会儿
+    if (idx < 0 || plan.times[idx] > nowMin) return -1; // 没到点，静默退出
+    if (plan.retryAfter[idx] && Date.now() < Number(plan.retryAfter[idx])) return -1; // 失败补跑节流中
+    if (plan.claimed[idx] && Date.now() - Number(plan.claimed[idx]) < 12 * 60 * 1000) return -1; // 已被上一轮认领且未过期
+    plan.claimed[idx] = Date.now();
     ctx.storage.setJSON(WT_PLAN, plan);
-    await wtSleepCapped(25000 + Math.floor(Math.random() * 215000), 180000); // 随机等25~240秒,给任务留180秒
-    return true;
+    await wtSleepCapped(5000 + Math.floor(Math.random() * 60000), 120000); // 随机等5~65秒，保留收尾预算
+    return idx;
   } catch (e) {
     console.log('[wetalk] 随机门异常，直接执行：' + wtError(e));
-    return true; // 随机门出问题也不能漏签到
+    return -2; // 随机门出问题也不能漏签到
   }
+}
+function wtRandomGateDone(ctx, idx, ok, authFailed) {
+  if (idx === undefined || idx === null || idx < 0) return;
+  try {
+    const plan = ctx.storage.getJSON(WT_PLAN);
+    if (!plan || !Array.isArray(plan.done) || idx >= plan.done.length) return;
+    if (!Array.isArray(plan.claimed)) plan.claimed = plan.times.map(() => 0);
+    if (!Array.isArray(plan.retryAfter)) plan.retryAfter = plan.times.map(() => 0);
+    plan.claimed[idx] = 0;
+    if (ok) {
+      plan.done[idx] = true;
+      plan.retryAfter[idx] = 0;
+    } else {
+      // 失败不记完成：普通失败 30 分钟后补跑，鉴权失效 2 小时后再补（等老板重抓）
+      plan.retryAfter[idx] = Date.now() + (authFailed ? 2 * 60 * 60 * 1000 : 30 * 60 * 1000);
+    }
+    ctx.storage.setJSON(WT_PLAN, plan);
+    if (authFailed) {
+      const t = new Date(); const z = n => String(n).padStart(2, '0');
+      const today = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}`;
+      ctx.storage.setJSON(WT_RUN_STATE, { date: today, authBlockedUntil: Date.now() + 2 * 60 * 60 * 1000 });
+    }
+  } catch (_) {}
 }
 
 
@@ -384,34 +526,94 @@ function wtSaveDaily(ctx, checkinCoins, videoCoins, balance) {
   daily.updatedAt = `${today} ${z(t.getHours())}:${z(t.getMinutes())}`;
   try { ctx.storage.setJSON(WT_DAILY, daily); } catch(_){}
 }
+// 真实状态落盘（2027-01-02 修复组B）：小组件按 checkinState 显示已签/未签，
+// 失败原因常显，不再只要今天有记录就绿字「已签到」。
+function wtRecordDailyState(ctx, progress) {
+  if (!progress) return;
+  try {
+    const t = new Date(); const z = n => String(n).padStart(2,'0');
+    const today = `${t.getFullYear()}-${z(t.getMonth()+1)}-${z(t.getDate())}`;
+    let daily = null; try { daily = ctx.storage.getJSON(WT_DAILY); } catch(_){}
+    if (!daily || daily.date !== today) daily = { date: today, checkin:0, video:0, total:0, balance:null, updatedAt:'' };
+    if (progress.checkinState) daily.checkinState = progress.checkinState;
+    if (progress.checkinReason) daily.checkinReason = progress.checkinReason;
+    if (progress.videoState) daily.videoState = progress.videoState;
+    if (progress.videoReason) daily.videoReason = progress.videoReason;
+    if (progress.videoOK !== undefined) daily.videoOK = Number(progress.videoOK) || 0;
+    if (progress.balance !== undefined && progress.balance !== null && !isNaN(Number(progress.balance))) daily.balance = Number(progress.balance);
+    daily.runs = Number(daily.runs || 0) + 1;
+    daily.ver = 2;
+    daily.updatedAt = `${today} ${z(t.getHours())}:${z(t.getMinutes())}`;
+    ctx.storage.setJSON(WT_DAILY, daily);
+  } catch(_){}
+}
 
+// 返回 { ok, authFailed, noCk }：ok=true 本轮真成功（随机轮次记完成）；
+// ok=false 失败轮次不记完成，30 分钟后可补跑（鉴权失效静默 2 小时）。
 async function wtTask(ctx, isCron = false) {
   const store = wtLoad(ctx);
   const ids = Object.keys(store);
-  if (!ids.length) { if (!isCron||wtClaimDailyNotify(ctx)) wtNotify(ctx, '需要先获取 CK', '打开 WeTalk 进「我的」页，等待余额加载完成'); return; }
-  const output = []; let anyOk=false;
+  if (!ids.length) {
+    // 无 CK 只占失败名额，不占成功名额：抓到 CK 后补跑成功还能弹
+    if (!isCron || wtClaimNotify(ctx, false)) wtNotify(ctx, '需要先获取 CK', '打开 WeTalk 进「我的」页，等待余额加载完成');
+    return { ok: false, authFailed: false, noCk: true };
+  }
+  const output = [];
+  let anyOk = false, anyFail = false, authFailed = false;
+  const agg = { checkinState: '', checkinReason: '', videoState: '', videoReason: '', videoOK: 0, balance: null };
+  const mergeProg = prog => {
+    if (!prog) return;
+    if (prog.checkinState) agg.checkinState = prog.checkinState;
+    if (prog.checkinReason) agg.checkinReason = prog.checkinReason;
+    if (prog.videoState) agg.videoState = prog.videoState;
+    if (prog.videoReason) agg.videoReason = prog.videoReason;
+    agg.videoOK += Number(prog.videoOK) || 0;
+    if (prog.balance !== undefined && prog.balance !== null) agg.balance = prog.balance;
+  };
   for (let i = 0; i < ids.length; i++) {
     const account = store[ids[i]];
     try {
-      // 先用已存 CK 签到，成功不刷新（老板定，降低风控）；鉴权错误才刷新重试
+      // 先用已存 CK 签到，成功不刷新（老板定，降低风控）；鉴权错误才刷新重试，
+      // 已领到奖励时不整轮重跑（防重复刷视频），只把已领部分落账并打失效标记。
       let r;
       try { r = await wtExecute(ctx, ids[i], account, store); }
       catch (e) {
+        const prog = e && e.wtProgress;
         if (!wtIsAuthError(e)) throw e;
+        if (prog && (prog.checkin > 0 || prog.video > 0)) {
+          authFailed = true;
+          wtMarkCkInvalid(ctx, ids[i]);
+          mergeProg(prog);
+          anyOk = true; // 已领部分算部分成功，通知占成功名额；轮次不记完成待补跑
+          anyFail = true;
+          output.push(`${account.label || ids[i]}\n已领签到 +${prog.checkin} Coins、视频 +${Number(prog.video).toFixed(4)} Coins 后 CK 失效，请冷启动 WeTalk 并重新进入「我的」页更新 CK`);
+          continue;
+        }
         console.log('[wetalk] CK 疑似过期，自动刷新后重试一次');
         if (!(await wtRefreshCK(ctx, ids[i], account, store))) throw e;
         r = await wtExecute(ctx, ids[i], account, store);
       }
-      anyOk=true; // 今日获得已在 wtExecute 内增量落盘,这里不再整轮记账防双记
+      wtClearCkInvalid(ctx, ids[i]); // 跑通说明 CK 有效，清失效标记
+      mergeProg(r.progress);
+      if (r.ok) anyOk = true; else anyFail = true; // 内部出错/不可签到按真实状态算失败，不假成功
       output.push(r.text);
     }
-    catch (e) { if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n自动刷新也失败，请冷启动 WeTalk 并重新进入「我的」页更新 CK`); else output.push(`${account.label || ids[i]}\n网络失败：${wtError(e)}`); }
-    if (i + 1 < ids.length) await wtSleep(2000 + Math.floor(Math.random() * 4000));
+    catch (e) {
+      anyFail = true;
+      mergeProg(e && e.wtProgress);
+      if (wtIsAuthError(e)) { authFailed = true; wtMarkCkInvalid(ctx, ids[i]); } // 失效标记后才允许重抓覆盖
+      if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${wtError(e)}\n自动刷新也失败，请冷启动 WeTalk 并重新进入「我的」页更新 CK`);
+      else output.push(`${account.label || ids[i]}\n网络失败：${wtError(e)}`);
+    }
+    if (i + 1 < ids.length) await wtSleepCapped(2000 + Math.floor(Math.random() * 4000), 60000);
   }
-  // 通知名额成功后才占(审计): 全失败不占名额,后面轮次成功还能弹;手动照常弹
+  wtRecordDailyState(ctx, agg); // 无论成败真实状态落盘，小组件不假已签到
+  const ok = anyOk && !anyFail;
+  // 有账号跑通（含部分成功）占成功名额；全失败只占失败名额，成功名额留给补跑
   if (!isCron) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
-  else if (anyOk&&wtClaimDailyNotify(ctx)) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
-  else console.log('[wetalk] 本轮未占通知名额(全失败或今日已弹),静默完成');
+  else if (wtClaimNotify(ctx, anyOk)) wtNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  else console.log('[wetalk] 今日同类通知已弹过，本次静默完成');
+  return { ok, authFailed, noCk: false };
 }
 
 function wtCaptureHeaders(request) {
@@ -451,7 +653,9 @@ export default async function (ctx) {
         let target = null;
         if (res && (res.email || res.callpin)) target = ids.find(id => store[id].raw && ((res.email && wtDecode(store[id].raw.email) === res.email) || (res.callpin && store[id].raw.callpin === res.callpin)));
         if (!target && ids.length === 1) target = ids[0];
-        if (target && wtMergeRefreshFields(store[target], res)) { store[target].updatedAt = Date.now(); wtSave(ctx, store); console.log('[wetalk] CK 已从响应自动刷新'); }
+        if (target && wtCkComplete(store[target]) && !store[target].ckInvalid) {
+          console.log('[wetalk] 已有完整CK且未失效，响应字段不覆盖');
+        } else if (target && wtMergeRefreshFields(store[target], res)) { store[target].updatedAt = Date.now(); wtSave(ctx, store); console.log('[wetalk] CK 已从响应自动刷新'); }
       } catch (_) {}
       const code = obj && obj.result && obj.result.inviteCode;
       if (code && ctx.storage.get(WT_INVITER) !== code) {
@@ -481,7 +685,9 @@ export default async function (ctx) {
         if (raw.callpin) {
           const store0 = wtLoad(ctx);
           const hit = Object.keys(store0).find(id => store0[id].raw && store0[id].raw.callpin === raw.callpin);
-          if (hit) {
+          if (hit && wtCkComplete(store0[hit]) && !store0[hit].ckInvalid) {
+            console.log('[wetalk] 已有完整CK且未失效，残缺请求不覆盖');
+          } else if (hit) {
             Object.keys(raw).forEach(k => { if (k !== 'sign' && k !== 'signDate' && raw[k]) store0[hit].raw[k] = raw[k]; });
             store0[hit].updatedAt = Date.now();
             wtSave(ctx, store0);
@@ -490,15 +696,25 @@ export default async function (ctx) {
         if (bodyText) return { body: bodyText };
         return undefined;
       }
-      const captured = wtCaptureHeaders(ctx.request);
       const store = wtLoad(ctx);
       const id = wtAccountId(raw);
-      const isNew = !store[id];
-      const policy = store[id] && store[id].policy;
+      const samePin = Object.keys(store).find(k => store[k].raw && store[k].raw.callpin === raw.callpin);
+      const existing = store[id] || (samePin ? store[samePin] : null);
+      if (existing && wtCkComplete(existing) && !existing.ckInvalid) {
+        // 已有完整 CK 且未打失效标记：不覆盖、不弹通知，静默放行请求
+        console.log('[wetalk] 已有完整CK且未失效，抓包不覆盖');
+        if (bodyText) return { body: bodyText };
+        return undefined;
+      }
+      const captured = wtCaptureHeaders(ctx.request);
+      const isNew = !existing;
+      const wasInvalid = !!(existing && existing.ckInvalid);
+      if (samePin && samePin !== id) delete store[samePin]; // 失效旧条目被新抓覆盖，不留双账号
+      const policy = existing && existing.policy;
       store[id] = { raw, headers: captured.headers, ua: captured.ua, label: wtDecode(raw.email), updatedAt: Date.now() };
       if (policy) store[id].policy = policy;
       wtSave(ctx, store);
-      if (isNew) wtNotify(ctx, 'CK 已获取', `${store[id].label}\n账号数：${Object.keys(store).length}`); // 重复更新静默，不弹通知防刷屏
+      if (isNew || wasInvalid) wtNotify(ctx, wasInvalid ? 'CK 已更新' : 'CK 已获取', `${store[id].label}\n账号数：${Object.keys(store).length}`); // 失效重抓弹一次确认，其余重复静默
     } catch (e) { wtNotify(ctx, 'CK 获取失败', wtError(e)); }
     if (bodyText) return { body: bodyText };
     return undefined;
@@ -510,19 +726,26 @@ export default async function (ctx) {
     if(!ctx.cron) wtNotify(ctx,'正在运行','上一轮还没结束,稍后再试'); return undefined; }
   WT_DEADLINE_AT = Date.now() + 540000;
   let zombie=false;
+  let gateIdx = -1;
   try {
     if (ctx.cron) {
-      if (!(await wtRandomGate(ctx))) return undefined; // 定时没到随机点，静默退出(finally放锁)
+      gateIdx = await wtRandomGate(ctx);
+      if (gateIdx === -1) return undefined; // 没到随机点/补跑节流中，静默退出(finally放锁)
     }
     let raceTimer = null;
+    let result = null;
     try {
-      await Promise.race([wtTask(ctx, !!ctx.cron),
+      result = await Promise.race([wtTask(ctx, !!ctx.cron),
         new Promise((_, rej) => { raceTimer = setTimeout(() => rej(new Error('任务总时限超时，提前收尾')), Math.max(1000, wtRemainingMs())); })]);
     } finally { if (raceTimer) clearTimeout(raceTimer); }
+    // 成功才记轮次完成；失败清认领设补跑时间，同一轮 30 分钟后可补跑
+    if (ctx.cron) wtRandomGateDone(ctx, gateIdx, !!(result && result.ok), !!(result && result.authFailed));
   }
   catch (e) { if(/任务总时限超时/.test(wtError(e))) zombie=true;
+    if (ctx.cron) wtRandomGateDone(ctx, gateIdx, false, false); // 异常轮次也可补跑
     if (!ctx.cron) wtNotify(ctx, '任务异常', wtError(e));
-    else console.log('[wetalk] 任务异常(不占通知名额,静默)：' + wtError(e)); }
+    else if (wtClaimNotify(ctx, false)) wtNotify(ctx, '任务异常', wtError(e)); // 失败只占失败名额
+    else console.log('[wetalk] 任务异常(今日失败通知已弹过,静默)：' + wtError(e)); }
   finally { WT_DEADLINE_AT = 0; if(!zombie) wtReleaseLock(ctx,lock); }
   return undefined;
 }

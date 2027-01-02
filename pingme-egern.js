@@ -4,7 +4,7 @@
 // $task.fetch -> ctx.http.get，$prefs -> ctx.storage，$notify -> ctx.notify。
 // 差异：圈X默认 Proxy 策略在 Egern 无同名策略，改为不指定 policy 跟随规则分流，
 // 被服务端拒(100008)后切 DIRECT 直连并记住，与原脚本兜底逻辑一致。
-// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机3次签到+5次视频（时间每天真随机生成、不重样）。CK自动刷新：首次抓一次，之后任意接口请求静默更新，过期自动调getProfile刷新并重试，失败才提示重抓。
+// 用法：装模块、开解密信任证书，打开 PingMe 进「我的」页抓 CK；每天随机3次签到+5次视频（时间每天真随机生成、不重样）。CK规则（2027-01-02 修复组B）：已有完整CK不覆盖，鉴权失效并自动刷新失败后打失效标记才允许重抓覆盖；过期自动调getProfile刷新并重试。
 function MD5(string) {
   function RotateLeft(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
   function AddUnsigned(lX, lY) {
@@ -173,16 +173,21 @@ function pmError(err) {
 function pmNotify(ctx, title, body) {
   try { ctx.notify({ title: PM_NAME + ' ' + title, body: body || '', sound: true, duration: 8 }); } catch (_) {}
 }
-// 定时任务通知每天只弹一次（2026-12-25 老板要求）：当天第一次实际运行弹，后面静默，第二天重置。
+// 定时通知名额（2026-12-25 老板要求每天只弹一次；2027-01-02 修复组B拆分）：
+// 成功名额与失败名额分开各每天一次——失败/无CK只占失败名额，不占成功名额，
+// 后面轮次成功了还能弹成功通知（旧版共用一个名额，早上失败把名额占了、
+// 下午成功反而静默）。换 v2 键：旧键可能已被今天的失败占掉，不再沿用。
 // 手动运行不走此门、照常弹；抓 CK / 存邀请码通知不受影响。
-const PM_NOTIFY_DATE = 'pingme_egern_notify_date_v1';
-function pmClaimDailyNotify(ctx) {
+const PM_NOTIFY_SUCCESS_DATE = 'pingme_egern_notify_success_v2';
+const PM_NOTIFY_FAIL_DATE = 'pingme_egern_notify_fail_v2';
+function pmClaimNotify(ctx, ok) {
   try {
     const now = new Date();
     const z = n => String(n).padStart(2, '0');
     const today = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}`;
-    if (ctx.storage.get(PM_NOTIFY_DATE) === today) return false;
-    ctx.storage.set(PM_NOTIFY_DATE, today);
+    const key = ok ? PM_NOTIFY_SUCCESS_DATE : PM_NOTIFY_FAIL_DATE;
+    if (ctx.storage.get(key) === today) return false;
+    ctx.storage.set(key, today);
     return true;
   } catch (_) { return true; } // 存储异常时宁可弹，别漏重要结果
 }
@@ -190,6 +195,33 @@ function pmLoad(ctx) {
   try { return ctx.storage.getJSON(PM_STORE) || {}; } catch (_) { return {}; }
 }
 function pmSave(ctx, store) { ctx.storage.setJSON(PM_STORE, store); }
+// CK 完整判定与失效标记（2027-01-02 修复组B）：已有完整 CK 时抓包一律不覆盖
+// （完整/残缺请求、响应合并都一样），防 App 随手一次请求把好 CK 冲成残缺/旧值；
+// 只有任务鉴权失效且自动刷新也失败、打上 ckInvalid 标记后，才允许重抓覆盖，
+// 重抓成功或任务跑通即清标记。标记回写都重读最新存储只改标记字段，不整表回写。
+function pmCkComplete(account) {
+  return !!(account && account.raw && account.raw.callpin && account.raw.uniquedeviceid);
+}
+function pmMarkCkInvalid(ctx, id) {
+  try {
+    const fresh = pmLoad(ctx);
+    if (fresh[id] && !fresh[id].ckInvalid) {
+      fresh[id].ckInvalid = true;
+      fresh[id].ckInvalidAt = Date.now();
+      pmSave(ctx, fresh);
+    }
+  } catch (_) {}
+}
+function pmClearCkInvalid(ctx, id) {
+  try {
+    const fresh = pmLoad(ctx);
+    if (fresh[id] && fresh[id].ckInvalid) {
+      delete fresh[id].ckInvalid;
+      delete fresh[id].ckInvalidAt;
+      pmSave(ctx, fresh);
+    }
+  } catch (_) {}
+}
 function pmSleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 // 睡眠不许吃掉收尾预算：最多睡到离总时限还剩 reserveMs 为止
 function pmSleepCapped(ms, reserveMs) {
@@ -320,15 +352,21 @@ function pmMergeRefreshFields(account, result) {
 }
 async function pmRefreshCK(ctx, id, account, store) {
   try {
+    const beforeRaw = Object.assign({}, account.raw);
     const result = await pmRequest(ctx, account, 'getProfile');
     pmMergeRefreshFields(account, result);
     account.updatedAt = Date.now();
-    // 合并回最新存储而不是整表回写，避免冲掉任务期间抓到的新 CK
+    // 只把刷新真正改动的字段合并回最新存储：整表/整 raw 回写会把任务期间
+    // 抓到的新 CK 冲回旧值（2027-01-02 修复组B）。
     const fresh = pmLoad(ctx);
     if (fresh[id]) {
-      Object.keys(account.raw).forEach(k => { fresh[id].raw[k] = account.raw[k]; });
+      Object.keys(account.raw).forEach(k => {
+        if (account.raw[k] !== beforeRaw[k]) fresh[id].raw[k] = account.raw[k];
+      });
       fresh[id].updatedAt = account.updatedAt;
       if (account.policy) fresh[id].policy = account.policy;
+      delete fresh[id].ckInvalid; // getProfile 能通说明 CK 还活着，清失效标记
+      delete fresh[id].ckInvalidAt;
       pmSave(ctx, fresh);
     }
     console.log('[pingme] CK 自动刷新成功：' + (account.label || id));
@@ -611,7 +649,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
   }
   const store = pmLoad(ctx);
   const ids = Object.keys(store);
-  if (!ids.length) { if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '未抓到任何账号', '请打开 PingMe 进「我的」页等待余额加载完成触发抓包; 若已进过仍提示, 检查 MITM 包含为纯域名 api.pingmeapp.net'); return { attempted: true }; }
+  if (!ids.length) { if (isCron ? pmClaimNotify(ctx, false) : shouldNotify) pmNotify(ctx, '未抓到任何账号', '请打开 PingMe 进「我的」页等待余额加载完成触发抓包; 若已进过仍提示, 检查 MITM 包含为纯域名 api.pingmeapp.net'); return { attempted: true }; }
   const output = [];
   let sumCheckin = 0, sumVideo = 0, lastBalance = null, anyOk = false, anyFail = false, anyExhausted = false, authFailed = false;
   const agg = { balanceDelta: null, beforeBalance: null, checkinState: '', checkinReason: '', videoState: '', videoReason: '', videoOK: 0 };
@@ -638,6 +676,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
         if (!pmIsAuthError(e)) throw e;
         if (prog && (prog.checkin > 0 || prog.video > 0)) {
           authFailed = true;
+          pmMarkCkInvalid(ctx, ids[i]);
           r = { text: `${account.label || ids[i]}\n已领签到 +${prog.checkin} Coins、视频 +${Number(prog.video).toFixed(4)} Coins 后 CK 失效，请冷启动 PingMe 并重新进入「我的」页更新 CK`, checkin: prog.checkin, video: prog.video, balance: prog.balance, exhausted: prog.exhausted, progress: prog };
         } else if (pmRemainingMs() < 120000) {
           authFailed = true;
@@ -648,6 +687,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
           r = await pmExecute(ctx, ids[i], account, store);
         }
       }
+      pmClearCkInvalid(ctx, ids[i]); // 本账号跑通，CK 有效，清失效标记
       output.push(r.text);
       sumCheckin += r.checkin || 0;
       sumVideo += r.video || 0;
@@ -670,7 +710,7 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
       } else if (prog) mergeProg(prog);
       // 上游 1.0.1：网络失败（无业务 retcode）只报网络失败，不误提示更新 CK；
       // 只有服务端业务错误才提示重新抓 CK。
-      if (pmIsAuthError(e)) authFailed = true;
+      if (pmIsAuthError(e)) { authFailed = true; pmMarkCkInvalid(ctx, ids[i]); } // 失效标记后才允许重抓覆盖
       if (e && e.code !== undefined) output.push(`${account.label || ids[i]}\n失败：${pmError(e)}\n自动刷新也失败，请冷启动 PingMe 并重新进入「我的」页更新 CK`);
       else output.push(`${account.label || ids[i]}\n网络失败：${pmError(e)}`);
     }
@@ -690,8 +730,9 @@ async function pmTask(ctx, shouldNotify = true, isCron = false) {
   }
   if (anyExhausted) st.exhaustedAt = doneAt; // 今日签到+视频都不可领的时间（仅记录，随机轮次照常保留以防视频额度恢复）
   pmRunStateSave(ctx, st);
-  if (isCron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
-  else console.log('[pingme] 今日已弹过通知，本次静默完成');
+  // 有账号跑通（含部分成功）占成功名额；全失败只占失败名额，成功名额留给后面轮次
+  if (isCron ? pmClaimNotify(ctx, anyOk) : shouldNotify) pmNotify(ctx, `执行完成（${ids.length} 个账号）`, output.join('\n——————\n'));
+  else console.log('[pingme] 今日同类通知已弹过，本次静默完成');
   return { attempted: true };
 }
 
@@ -732,7 +773,9 @@ export default async function (ctx) {
         let target = null;
         if (res && (res.email || res.callpin)) target = ids.find(id => store[id].raw && ((res.email && pmDecode(store[id].raw.email) === res.email) || (res.callpin && store[id].raw.callpin === res.callpin)));
         if (!target && ids.length === 1) target = ids[0];
-        if (target && pmMergeRefreshFields(store[target], res)) { store[target].updatedAt = Date.now(); pmSave(ctx, store); console.log('[pingme] CK 已从响应自动刷新'); }
+        if (target && pmCkComplete(store[target]) && !store[target].ckInvalid) {
+          console.log('[pingme] 已有完整CK且未失效，响应字段不覆盖');
+        } else if (target && pmMergeRefreshFields(store[target], res)) { store[target].updatedAt = Date.now(); pmSave(ctx, store); console.log('[pingme] CK 已从响应自动刷新'); }
       } catch (_) {}
       const code = obj && obj.result && obj.result.inviteCode;
       if (code && ctx.storage.get(PM_INVITER) !== code) {
@@ -763,7 +806,9 @@ export default async function (ctx) {
         if (raw.callpin) {
           const store0 = pmLoad(ctx);
           const hit = Object.keys(store0).find(id => store0[id].raw && store0[id].raw.callpin === raw.callpin);
-          if (hit) {
+          if (hit && pmCkComplete(store0[hit]) && !store0[hit].ckInvalid) {
+            console.log('[pingme] 已有完整CK且未失效，残缺请求不覆盖');
+          } else if (hit) {
             Object.keys(raw).forEach(k => { if (k !== 'sign' && k !== 'signDate' && raw[k]) store0[hit].raw[k] = raw[k]; });
             store0[hit].updatedAt = Date.now();
             pmSave(ctx, store0);
@@ -772,15 +817,25 @@ export default async function (ctx) {
         if (bodyText) return { body: bodyText };
         return undefined;
       }
-      const captured = pmCaptureHeaders(ctx.request);
       const store = pmLoad(ctx);
       const id = pmAccountId(raw);
-      const isNew = !store[id];
-      const policy = store[id] && store[id].policy;
+      const samePin = Object.keys(store).find(k => store[k].raw && store[k].raw.callpin === raw.callpin);
+      const existing = store[id] || (samePin ? store[samePin] : null);
+      if (existing && pmCkComplete(existing) && !existing.ckInvalid) {
+        // 已有完整 CK 且未打失效标记：不覆盖、不弹通知，静默放行请求
+        console.log('[pingme] 已有完整CK且未失效，抓包不覆盖');
+        if (bodyText) return { body: bodyText };
+        return undefined;
+      }
+      const captured = pmCaptureHeaders(ctx.request);
+      const isNew = !existing;
+      const wasInvalid = !!(existing && existing.ckInvalid);
+      if (samePin && samePin !== id) delete store[samePin]; // 失效旧条目被新抓覆盖，不留双账号
+      const policy = existing && existing.policy;
       store[id] = { raw, headers: captured.headers, ua: captured.ua, label: raw.email ? pmDecode(raw.email) : 'PingMe账号', updatedAt: Date.now() };
       if (policy) store[id].policy = policy;
       pmSave(ctx, store);
-      if (isNew) pmNotify(ctx, 'CK 已获取', `${store[id].label}\n账号数：${Object.keys(store).length}`); // 重复更新静默，不弹通知防刷屏
+      if (isNew || wasInvalid) pmNotify(ctx, wasInvalid ? 'CK 已更新' : 'CK 已获取', `${store[id].label}\n账号数：${Object.keys(store).length}`); // 失效重抓弹一次确认，其余重复静默
     } catch (e) { pmNotify(ctx, 'CK 获取失败', pmError(e)); }
     if (bodyText) return { body: bodyText };
     return undefined;
@@ -812,7 +867,7 @@ export default async function (ctx) {
   catch (e) {
     if (/任务总时限超时/.test(pmError(e))) PM_DEADLINE_HIT = true;
     if (ctx.cron) pmRandomGateDone(ctx, gateIdx); // 已真正跑过并异常，记完成靠失败节流控制重试
-    if (ctx.cron ? pmClaimDailyNotify(ctx) : shouldNotify) pmNotify(ctx, '任务异常', pmError(e)); else console.log('[pingme] 任务异常（今日已弹过，静默）：' + pmError(e));
+    if (ctx.cron ? pmClaimNotify(ctx, false) : shouldNotify) pmNotify(ctx, '任务异常', pmError(e)); else console.log('[pingme] 任务异常（今日失败通知已弹过，静默）：' + pmError(e));
   }
   finally {
     PM_DEADLINE_AT = 0;
